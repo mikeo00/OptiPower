@@ -14,12 +14,57 @@ import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
 
 const TYPE_OPTIONS = [
-  { value: 'FACTORY', label: 'Factory' },
-  { value: 'HOTEL', label: 'Hotel' },
   { value: 'HOSPITAL', label: 'Hospital' },
-  { value: 'COMMERCIAL', label: 'Commercial' },
+  { value: 'HOTEL', label: 'Hotel' },
+  { value: 'CIVILIAN', label: 'Civilian / Residential Building' },
+  { value: 'COMMERCIAL', label: 'Commercial Center' },
+  { value: 'FACTORY', label: 'Factory' },
   { value: 'INDUSTRIAL', label: 'Industrial' },
 ];
+
+const DEFAULT_ZONES = {
+  totalRooms: 40,
+  operatingRooms: 4,
+  kwPerRoom: 1.8,
+  kwPerOperatingRoom: 18,
+  icuEquipmentKw: 45,
+  hvacKw: 65,
+  guestRooms: 80,
+  occupancyPct: 75,
+  kitchenKw: 35,
+  loungeKw: 22,
+  laundryChillerKw: 48,
+  unitsOrFloors: 12,
+  kwPerUnit: 4.5,
+  lightingKw: 18,
+  elevatorsKw: 24,
+};
+
+function estimateZoneKw(type, z) {
+  if (!z) return 0;
+  if (type === 'HOSPITAL') {
+    return Math.round(
+      (Number(z.totalRooms || 0) * Number(z.kwPerRoom ?? 1.8) +
+        Number(z.operatingRooms || 0) * Number(z.kwPerOperatingRoom ?? 18) +
+        Number(z.icuEquipmentKw || 0) +
+        Number(z.hvacKw || 0)) * 100
+    ) / 100;
+  }
+  if (type === 'HOTEL') {
+    return Math.round(
+      (Number(z.guestRooms || 0) * (Number(z.occupancyPct ?? 75) / 100) * Number(z.kwPerRoom ?? 2.2) +
+        Number(z.kitchenKw || 0) +
+        Number(z.loungeKw || 0) +
+        Number(z.laundryChillerKw || 0)) * 100
+    ) / 100;
+  }
+  return Math.round(
+    (Number(z.unitsOrFloors || 0) * Number(z.kwPerUnit ?? 4.5) +
+      Number(z.lightingKw || 0) +
+      Number(z.elevatorsKw || 0) +
+      Number(z.hvacKw || 0)) * 100
+  ) / 100;
+}
 
 const EMPTY_FORM = {
   name: '',
@@ -32,6 +77,10 @@ const EMPTY_FORM = {
   timeZone: 'UTC',
   latitude: '33.8938',
   longitude: '35.5018',
+  providerId: '',
+  providerTariffPlanId: '',
+  useZoneCalculator: true,
+  zones: DEFAULT_ZONES,
 };
 
 function formatType(type) {
@@ -44,6 +93,8 @@ export function FacilitiesPage({ role, onNotify }) {
 
   const [facilities, setFacilities] = useState([]);
   const [members, setMembers] = useState([]);
+  const [providers, setProviders] = useState([]);
+  const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState('cards');
@@ -73,12 +124,16 @@ export function FacilitiesPage({ role, onNotify }) {
         sort: sortBy,
         order,
       }).toString();
-      const [facData, memberData] = await Promise.all([
+      const [facData, memberData, provData, invData] = await Promise.all([
         apiRequest(`/facilities?${params}`),
         apiRequest('/facilities/members'),
+        apiRequest('/providers').catch(() => ({ providers: [] })),
+        apiRequest('/providers/my-invoices').catch(() => ({ invoices: [] })),
       ]);
       setFacilities(facData.facilities ?? []);
       setMembers(memberData.members ?? []);
+      setProviders(provData.providers ?? []);
+      setInvoices(invData.invoices ?? []);
       if (facData.facilities?.length && !selectedMapFacility) {
         setSelectedMapFacility(facData.facilities[0]);
       }
@@ -112,6 +167,10 @@ export function FacilitiesPage({ role, onNotify }) {
       timeZone: facility.timeZone || 'UTC',
       latitude: facility.latitude != null ? String(facility.latitude) : '',
       longitude: facility.longitude != null ? String(facility.longitude) : '',
+      providerId: facility.providerId ?? '',
+      providerTariffPlanId: facility.providerTariffPlanId ?? '',
+      useZoneCalculator: Boolean(facility.zones),
+      zones: { ...DEFAULT_ZONES, ...(facility.zones || {}) },
     });
     setFormOpen(true);
   }
@@ -121,11 +180,15 @@ export function FacilitiesPage({ role, onNotify }) {
     setSaving(true);
     setError('');
     try {
+      const { useZoneCalculator, ...restForm } = form;
       const payload = {
-        ...form,
+        ...restForm,
         buildingAreaSqm: Number(form.buildingAreaSqm),
         latitude: form.latitude === '' ? null : Number(form.latitude),
         longitude: form.longitude === '' ? null : Number(form.longitude),
+        providerId: form.providerId || null,
+        providerTariffPlanId: form.providerTariffPlanId || null,
+        zones: useZoneCalculator ? form.zones : null,
       };
       if (editingFacility) {
         await apiRequest(`/facilities/${editingFacility.id}`, { method: 'PATCH', body: payload });
@@ -140,6 +203,16 @@ export function FacilitiesPage({ role, onNotify }) {
       setError(cause.message || 'Unable to save facility.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function payInvoice(invoiceId) {
+    try {
+      await apiRequest(`/providers/invoices/${invoiceId}/pay`, { method: 'PATCH' });
+      onNotify?.('Monthly check paid.');
+      await loadFacilities();
+    } catch (cause) {
+      setError(cause.message || 'Unable to pay monthly check.');
     }
   }
 
@@ -414,7 +487,12 @@ export function FacilitiesPage({ role, onNotify }) {
             <Card key={fac.id} className="facility-card">
               <div className="facility-card-top">
                 <div>
-                  <Badge tone="green">{formatType(fac.facilityType)}</Badge>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                    <Badge tone="green">{formatType(fac.facilityType)}</Badge>
+                    {fac.providerConnectionStatus === 'PENDING' && <Badge tone="amber">Provider approval pending</Badge>}
+                    {fac.providerConnectionStatus === 'APPROVED' && <Badge tone="success">Provider connected</Badge>}
+                    {fac.providerConnectionStatus === 'REJECTED' && <Badge tone="danger">Provider declined</Badge>}
+                  </div>
                   <h3>
                     <Link to={`/facilities/${fac.id}`}>{fac.name}</Link>
                   </h3>
@@ -453,6 +531,35 @@ export function FacilitiesPage({ role, onNotify }) {
             </Card>
           ))}
         </div>
+      )}
+
+      {invoices.length > 0 && (
+        <Card style={{ padding: 18, marginTop: 16 }}>
+          <h3 style={{ margin: '0 0 10px' }}>Provider Monthly Electricity Checks</h3>
+          <DataTable
+            columns={[
+              { key: 'prov', label: 'Provider', render: (inv) => inv.provider?.name ?? '—' },
+              { key: 'fac', label: 'Facility', render: (inv) => inv.facility?.name ?? '—' },
+              { key: 'month', label: 'Month', render: (inv) => inv.billingMonth },
+              { key: 'kwh', label: 'Usage', render: (inv) => `${Number(inv.kwhUsed).toLocaleString()} kWh` },
+              { key: 'amt', label: 'Amount', render: (inv) => <strong>${inv.amountUsd}</strong> },
+              {
+                key: 'status',
+                label: 'Status',
+                render: (inv) => <Badge tone={inv.status === 'PAID' ? 'success' : 'warning'}>{inv.status}</Badge>,
+              },
+              {
+                key: 'pay',
+                label: '',
+                render: (inv) =>
+                  canManage && inv.status === 'PENDING' ? (
+                    <Button size="sm" variant="primary" onClick={() => payInvoice(inv.id)}>Pay check</Button>
+                  ) : null,
+              },
+            ]}
+            rows={invoices}
+          />
+        </Card>
       )}
 
       <Modal
@@ -518,6 +625,86 @@ export function FacilitiesPage({ role, onNotify }) {
             value={form.gridConnection}
             onChange={(e) => setForm((f) => ({ ...f, gridConnection: e.target.value }))}
           />
+          {providers.length > 0 && (
+            <div className="facility-form-row">
+              <Select
+                label="Electricity Provider Company (optional)"
+                value={form.providerId}
+                onChange={(e) => {
+                  const pId = e.target.value;
+                  const prov = providers.find((p) => p.id === pId);
+                  const defaultPlan = prov?.tariffPlans?.[0]?.id ?? '';
+                  setForm((f) => ({ ...f, providerId: pId, providerTariffPlanId: defaultPlan }));
+                }}
+                options={[
+                  { value: '', label: 'Self-managed / No linked provider' },
+                  ...providers.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
+              <Select
+                label="Provider Tariff Plan"
+                value={form.providerTariffPlanId}
+                disabled={!form.providerId}
+                onChange={(e) => setForm((f) => ({ ...f, providerTariffPlanId: e.target.value }))}
+                options={[
+                  { value: '', label: 'Select tariff plan…' },
+                  ...(providers.find((p) => p.id === form.providerId)?.tariffPlans ?? []).map((tp) => ({
+                    value: tp.id,
+                    label: `${tp.name} ($${tp.offPeakRate}/$${tp.shoulderRate}/$${tp.peakRate})`,
+                  })),
+                ]}
+              />
+              {form.providerId && (
+                <small style={{ gridColumn: '1 / -1', color: 'var(--muted)', fontSize: 11 }}>
+                  Selecting a provider submits a connection request. Provider rates and grid capacity activate once the provider accepts.
+                </small>
+              )}
+            </div>
+          )}
+          <div style={{ border: '1px solid #e4ebe2', borderRadius: 10, padding: 12, background: '#fafcfa', display: 'grid', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 700 }}>
+                <input
+                  type="checkbox"
+                  checked={form.useZoneCalculator}
+                  onChange={(e) => setForm((f) => ({ ...f, useZoneCalculator: e.target.checked }))}
+                />
+                Room & Zone Electricity Load Calculator
+              </label>
+              {form.useZoneCalculator && (
+                <Badge tone="green">Est. {estimateZoneKw(form.facilityType, form.zones)} kW</Badge>
+              )}
+            </div>
+            {form.useZoneCalculator && form.facilityType === 'HOSPITAL' && (
+              <div className="facility-form-row">
+                <TextInput label="Total patient rooms" type="number" min={0} value={form.zones.totalRooms} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, totalRooms: Number(e.target.value) } }))} />
+                <TextInput label="Operating rooms (OR)" type="number" min={0} value={form.zones.operatingRooms} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, operatingRooms: Number(e.target.value) } }))} />
+                <TextInput label="kW per room" type="number" step="0.1" min={0} value={form.zones.kwPerRoom} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerRoom: Number(e.target.value) } }))} />
+                <TextInput label="kW per operating room" type="number" step="0.5" min={0} value={form.zones.kwPerOperatingRoom} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerOperatingRoom: Number(e.target.value) } }))} />
+                <TextInput label="ICU & imaging (kW)" type="number" min={0} value={form.zones.icuEquipmentKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, icuEquipmentKw: Number(e.target.value) } }))} />
+                <TextInput label="HVAC & sterilization (kW)" type="number" min={0} value={form.zones.hvacKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, hvacKw: Number(e.target.value) } }))} />
+              </div>
+            )}
+            {form.useZoneCalculator && form.facilityType === 'HOTEL' && (
+              <div className="facility-form-row">
+                <TextInput label="Guest rooms" type="number" min={0} value={form.zones.guestRooms} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, guestRooms: Number(e.target.value) } }))} />
+                <TextInput label="Occupancy (%)" type="number" min={0} max={100} value={form.zones.occupancyPct} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, occupancyPct: Number(e.target.value) } }))} />
+                <TextInput label="kW per occupied room" type="number" step="0.1" min={0} value={form.zones.kwPerRoom} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerRoom: Number(e.target.value) } }))} />
+                <TextInput label="Kitchen & dining (kW)" type="number" min={0} value={form.zones.kitchenKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kitchenKw: Number(e.target.value) } }))} />
+                <TextInput label="Lounge & lobby (kW)" type="number" min={0} value={form.zones.loungeKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, loungeKw: Number(e.target.value) } }))} />
+                <TextInput label="Laundry & chillers (kW)" type="number" min={0} value={form.zones.laundryChillerKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, laundryChillerKw: Number(e.target.value) } }))} />
+              </div>
+            )}
+            {form.useZoneCalculator && form.facilityType !== 'HOSPITAL' && form.facilityType !== 'HOTEL' && (
+              <div className="facility-form-row">
+                <TextInput label="Units / floors / bays" type="number" min={0} value={form.zones.unitsOrFloors} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, unitsOrFloors: Number(e.target.value) } }))} />
+                <TextInput label="kW per unit/floor" type="number" step="0.1" min={0} value={form.zones.kwPerUnit} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerUnit: Number(e.target.value) } }))} />
+                <TextInput label="Lighting (kW)" type="number" min={0} value={form.zones.lightingKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, lightingKw: Number(e.target.value) } }))} />
+                <TextInput label="Elevators / equipment (kW)" type="number" min={0} value={form.zones.elevatorsKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, elevatorsKw: Number(e.target.value) } }))} />
+                <TextInput label="HVAC / cooling (kW)" type="number" min={0} value={form.zones.hvacKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, hvacKw: Number(e.target.value) } }))} />
+              </div>
+            )}
+          </div>
           <div className="facility-form-row">
             <TextInput
               label="Latitude (optional)"

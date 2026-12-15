@@ -13,6 +13,7 @@ import { OptimizationPage } from './pages/OptimizationPage.jsx';
 import { NotificationsPage } from './pages/NotificationsPage.jsx';
 import { ReportsPage } from './pages/ReportsPage.jsx';
 import { SupportPage } from './pages/SupportPage.jsx';
+import { ProviderPage } from './pages/ProviderPage.jsx';
 import { AboutPage, ContactPage, PrivacyPage, PublicHomePage } from './pages/PublicPages.jsx';
 import { ModulePage } from './pages/ModulePage.jsx';
 import { AcceptInvitationPage, ForgotPasswordPage, LoginPage, RegisterPage, ResetPasswordPage } from './pages/AuthPages.jsx';
@@ -83,6 +84,7 @@ function AuthenticatedApp() {
         <Route path="/notifications" element={<NotificationsPage role={role} onNotify={setToast}/>}/>
         <Route path="/reports" element={<ReportsPage role={role} onNotify={setToast}/>}/>
         <Route path="/support" element={<SupportPage role={role} onNotify={setToast}/>}/>
+        <Route path="/provider" element={<ProviderPage role={role} onNotify={setToast}/>}/>
         <Route path="/settings" element={<SettingsPage session={auth.session} onSessionChanged={auth.reload} onNotify={setToast}/>}/>
         <Route path="*" element={<ModulePage role={role}/>}/>
       </Routes>

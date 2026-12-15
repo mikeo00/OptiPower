@@ -31,7 +31,14 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
   const organization = organizations.find((item) => item.id === session.activeOrganizationId) ?? organizations[0];
   const route = routeDetails[location.pathname] ?? { title: 'Workspace module', icon: 'overview' };
   const role = organization?.role ?? session.role ?? 'SUPPORT';
-  const itemsBySection = useMemo(() => navSections.map((section) => ({ ...section, items: section.items.filter((item) => item.roles.includes(role.toLowerCase())) })).filter((section) => section.items.length > 0), [role]);
+  const itemsBySection = useMemo(() => navSections.map((section) => ({
+    ...section,
+    items: section.items.filter((item) =>
+      item.roles.includes(role.toLowerCase()) &&
+      (!item.providerOnly || organization?.kind === 'PROVIDER') &&
+      (!item.consumerOnly || organization?.kind !== 'PROVIDER')
+    ),
+  })).filter((section) => section.items.length > 0), [role, organization?.kind]);
   const facility = facilities.find((item) => item.id === facilityId);
 
   async function checkService() {

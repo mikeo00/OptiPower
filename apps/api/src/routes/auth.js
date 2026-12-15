@@ -17,6 +17,20 @@ const registrationSchema = z.object({
   email: z.email().trim().transform((value) => value.toLowerCase()),
   password: z.string().min(12).max(128),
   organizationName: z.string().trim().min(2).max(100).optional(),
+  organizationKind: z.enum(['CONSUMER', 'PROVIDER']).optional().default('CONSUMER'),
+  organizationCategory: z
+    .enum([
+      'GENERAL',
+      'CIVILIAN_BUILDING',
+      'COMMERCIAL_CENTER',
+      'HOSPITAL',
+      'HOTEL',
+      'FACTORY',
+      'INDUSTRIAL',
+      'UTILITY_PROVIDER',
+    ])
+    .optional()
+    .default('GENERAL'),
   invitationToken: z.string().min(20).optional(),
 });
 const loginSchema = z.object({ email: z.email().trim().transform((value) => value.toLowerCase()), password: z.string().min(1).max(128) });
@@ -60,8 +74,31 @@ async function createUserAndOrganization(data, res) {
       await tx.organizationInvitation.update({ where: { id: invitation.id }, data: { acceptedAt: new Date() } });
       organization = await tx.organization.findUniqueOrThrow({ where: { id: invitation.organizationId } });
     } else {
-      organization = await tx.organization.create({ data: { name: data.organizationName || `${data.fullName}'s organization` } });
+      const kind = data.organizationKind ?? 'CONSUMER';
+      const category = kind === 'PROVIDER' ? 'UTILITY_PROVIDER' : (data.organizationCategory ?? 'GENERAL');
+      organization = await tx.organization.create({
+        data: {
+          name: data.organizationName || `${data.fullName}'s organization`,
+          kind,
+          category,
+        },
+      });
       await tx.membership.create({ data: { userId: user.id, organizationId: organization.id, role: 'OWNER' } });
+      if (kind === 'PROVIDER') {
+        await tx.providerTariffPlan.create({
+          data: {
+            organizationId: organization.id,
+            name: 'Standard Grid TOU Plan',
+            offPeakRate: 0.09,
+            shoulderRate: 0.15,
+            peakRate: 0.26,
+            peakStartHour: 16,
+            peakEndHour: 21,
+            maxGridCapacityKw: 500,
+            isDefault: true,
+          },
+        });
+      }
     }
     return { user, organization };
   });
@@ -73,7 +110,7 @@ async function getMemberships(userId) {
   return prisma.membership.findMany({
     where: { userId },
     orderBy: { createdAt: 'asc' },
-    include: { organization: { select: { id: true, name: true } } },
+    include: { organization: { select: { id: true, name: true, kind: true, category: true } } },
   });
 }
 

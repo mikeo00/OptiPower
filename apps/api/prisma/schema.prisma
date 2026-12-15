@@ -7,12 +7,34 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum OrganizationKind {
+  CONSUMER
+  PROVIDER
+}
+
+enum OrganizationCategory {
+  GENERAL
+  CIVILIAN_BUILDING
+  COMMERCIAL_CENTER
+  HOSPITAL
+  HOTEL
+  FACTORY
+  INDUSTRIAL
+  UTILITY_PROVIDER
+}
+
 model Organization {
   id           String               @id @default(cuid())
   name         String
+  kind         OrganizationKind     @default(CONSUMER)
+  category     OrganizationCategory @default(GENERAL)
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
   facilities   Facility[]
+  connectedFacilities Facility[]    @relation("FacilityProvider")
+  tariffPlans  ProviderTariffPlan[]
+  invoicesIssued   ProviderInvoice[] @relation("ProviderInvoices")
+  invoicesReceived ProviderInvoice[] @relation("ConsumerInvoices")
   memberships  Membership[]
   invitations  OrganizationInvitation[]
   sessions     Session[]
@@ -27,6 +49,7 @@ model Organization {
   reports          Report[]
   reportSchedules  ReportSchedule[]
   supportTickets   SupportTicket[]
+  incomingSupportTickets SupportTicket[] @relation("TicketTargetOrg")
   supportMessages  SupportMessage[]
   auditLogs        AuditLog[]
 }
@@ -45,6 +68,15 @@ model Facility {
   timeZone          String               @default("UTC")
   latitude          Float?
   longitude         Float?
+  providerId        String?
+  provider          Organization?        @relation("FacilityProvider", fields: [providerId], references: [id], onDelete: SetNull)
+  providerTariffPlanId String?
+  providerTariffPlan ProviderTariffPlan? @relation(fields: [providerTariffPlanId], references: [id], onDelete: SetNull)
+  providerConnectionStatus ProviderConnectionStatus @default(NONE)
+  providerReviewedAt DateTime?
+  zones             Json?
+  estimatedBaseLoadKw Float?
+  invoices          ProviderInvoice[]
   assignments       FacilityAssignment[]
   energyAssets      EnergyAsset[]
   energyDiagram     EnergyDiagram?
@@ -67,6 +99,61 @@ enum FacilityType {
   HOSPITAL
   COMMERCIAL
   INDUSTRIAL
+  CIVILIAN
+}
+
+enum ProviderConnectionStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model ProviderTariffPlan {
+  id                String       @id @default(cuid())
+  organizationId    String
+  name              String
+  offPeakRate       Float        @default(0.09)
+  shoulderRate      Float        @default(0.15)
+  peakRate          Float        @default(0.26)
+  peakStartHour     Int          @default(16)
+  peakEndHour       Int          @default(21)
+  maxGridCapacityKw Float        @default(500)
+  isDefault         Boolean      @default(false)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facilities        Facility[]
+
+  @@index([organizationId])
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+}
+
+model ProviderInvoice {
+  id                     String        @id @default(cuid())
+  providerId             String
+  consumerOrganizationId String
+  facilityId             String
+  billingMonth           String
+  kwhUsed                Float
+  amountUsd              Float
+  status                 InvoiceStatus @default(PENDING)
+  note                   String?
+  issuedById             String?
+  paidById               String?
+  paidAt                 DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  provider               Organization  @relation("ProviderInvoices", fields: [providerId], references: [id], onDelete: Cascade)
+  consumerOrganization   Organization  @relation("ConsumerInvoices", fields: [consumerOrganizationId], references: [id], onDelete: Cascade)
+  facility               Facility      @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, createdAt])
+  @@index([consumerOrganizationId, status, createdAt])
 }
 
 model FacilityAssignment {
@@ -465,6 +552,7 @@ model Alert {
   createdBy        User?               @relation("AlertCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   acknowledgedBy   User?               @relation("AlertAcknowledgedBy", fields: [acknowledgedById], references: [id], onDelete: SetNull)
   resolvedBy       User?               @relation("AlertResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+  supportTickets   SupportTicket[]
 
   @@index([organizationId, status, isRead, createdAt])
   @@index([facilityId, createdAt])
@@ -549,25 +637,30 @@ enum TicketPriority {
 }
 
 model SupportTicket {
-  id             String           @id @default(cuid())
-  organizationId String
-  facilityId     String?
-  createdById    String
-  assignedToId   String?
-  subject        String
-  category       String           @default("OPERATIONAL")
-  priority       TicketPriority   @default(MEDIUM)
-  status         TicketStatus     @default(OPEN)
-  lastMessageAt  DateTime         @default(now())
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
-  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?        @relation(fields: [facilityId], references: [id], onDelete: SetNull)
-  createdBy      User             @relation("TicketCreatedBy", fields: [createdById], references: [id], onDelete: Cascade)
-  assignedTo     User?            @relation("TicketAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
-  messages       SupportMessage[]
+  id                   String           @id @default(cuid())
+  organizationId       String
+  targetOrganizationId String?
+  facilityId           String?
+  alertId              String?
+  createdById          String
+  assignedToId         String?
+  subject              String
+  category             String           @default("OPERATIONAL")
+  priority             TicketPriority   @default(MEDIUM)
+  status               TicketStatus     @default(OPEN)
+  lastMessageAt        DateTime         @default(now())
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+  organization         Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  targetOrganization   Organization?    @relation("TicketTargetOrg", fields: [targetOrganizationId], references: [id], onDelete: SetNull)
+  facility             Facility?        @relation(fields: [facilityId], references: [id], onDelete: SetNull)
+  alert                Alert?           @relation(fields: [alertId], references: [id], onDelete: SetNull)
+  createdBy            User             @relation("TicketCreatedBy", fields: [createdById], references: [id], onDelete: Cascade)
+  assignedTo           User?            @relation("TicketAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  messages             SupportMessage[]
 
   @@index([organizationId, status, lastMessageAt])
+  @@index([targetOrganizationId, status, lastMessageAt])
 }
 
 model SupportMessage {

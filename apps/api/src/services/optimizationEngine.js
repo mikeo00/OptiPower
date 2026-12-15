@@ -37,6 +37,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       facility: {
         include: {
           energyAssets: true,
+          providerTariffPlan: true,
         },
       },
     },
@@ -49,7 +50,20 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
   });
 
   try {
-    const inputs = run.inputs;
+    const plan = run.facility.providerConnectionStatus === 'APPROVED' ? run.facility.providerTariffPlan : null;
+    const inputs = {
+      ...run.inputs,
+      ...(plan && !run.inputs.overrideProviderTariff
+        ? {
+            offPeakRate: plan.offPeakRate,
+            shoulderRate: plan.shoulderRate,
+            peakRate: plan.peakRate,
+            peakStartHour: plan.peakStartHour,
+            peakEndHour: plan.peakEndHour,
+            maxGridImportKw: Math.min(Number(run.inputs.maxGridImportKw || plan.maxGridCapacityKw), plan.maxGridCapacityKw),
+          }
+        : {}),
+    };
     const assets = run.facility.energyAssets ?? [];
 
     const solarCapacityKw = assets
@@ -95,7 +109,9 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
     });
 
     let demandSource = 'FACILITY_PROFILE';
-    const baseFacilityKw = Math.max(60, (Number(run.facility.buildingAreaSqm || 2500) / 2500) * 125);
+    const baseFacilityKw =
+      run.facility.estimatedBaseLoadKw ??
+      Math.max(60, (Number(run.facility.buildingAreaSqm || 2500) / 2500) * 125);
     const hourlyDemand = new Array(24).fill(0);
 
     if (latestForecast?.points?.length >= 12) {

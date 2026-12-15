@@ -56,11 +56,13 @@ export function SettingsPage({ session, onSessionChanged, onNotify }) {
 function OrganizationSettings({ session, onSessionChanged, onNotify }) {
   const organization = session.organizations.find((item) => item.id === session.activeOrganizationId);
   const isOwner = organization?.role === 'OWNER';
+  const canCreateWorkers = organization?.role === 'OWNER' || organization?.role === 'MANAGER';
   const [organizationName, setOrganizationName] = useState(organization?.name ?? '');
   const [newOrganizationName, setNewOrganizationName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('MANAGER');
   const [members, setMembers] = useState([]);
+  const [facilities, setFacilities] = useState([]);
   const [invitations, setInvitations] = useState([]);
   const [inviteLink, setInviteLink] = useState('');
   const [memberToRemove, setMemberToRemove] = useState(null);
@@ -68,21 +70,34 @@ function OrganizationSettings({ session, onSessionChanged, onNotify }) {
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [savingName, setSavingName] = useState(false);
   const [creatingOrganization, setCreatingOrganization] = useState(false);
+  const [creatingWorker, setCreatingWorker] = useState(false);
+  const [workerForm, setWorkerForm] = useState({
+    fullName: '',
+    email: '',
+    password: '',
+    role: 'TECHNICIAN',
+    facilityIds: [],
+  });
 
   useEffect(() => {
     setOrganizationName(organization?.name ?? '');
-    if (!organization || !isOwner) return undefined;
+    if (!organization || !canCreateWorkers) return undefined;
     let canceled = false;
     setLoadingMembers(true);
     Promise.all([
       apiRequest(`/organizations/${organization.id}/members`),
-      apiRequest(`/organizations/${organization.id}/invitations`),
-    ]).then(([memberResult, invitationResult]) => {
-      if (!canceled) { setMembers(memberResult.members); setInvitations(invitationResult.invitations); }
+      apiRequest(`/organizations/${organization.id}/facilities`),
+      isOwner ? apiRequest(`/organizations/${organization.id}/invitations`) : Promise.resolve({ invitations: [] }),
+    ]).then(([memberResult, facilityResult, invitationResult]) => {
+      if (!canceled) {
+        setMembers(memberResult.members ?? []);
+        setFacilities(facilityResult.facilities ?? []);
+        setInvitations(invitationResult.invitations ?? []);
+      }
     }).catch((cause) => { if (!canceled) setError(cause.message); })
       .finally(() => { if (!canceled) setLoadingMembers(false); });
     return () => { canceled = true; };
-  }, [organization?.id, organization?.name, isOwner]);
+  }, [organization?.id, organization?.name, isOwner, canCreateWorkers]);
 
   async function saveOrganizationName(event) {
     event.preventDefault();
@@ -140,6 +155,31 @@ function OrganizationSettings({ session, onSessionChanged, onNotify }) {
     finally { setMemberToRemove(null); }
   }
 
+  async function createWorker(event) {
+    event.preventDefault();
+    setCreatingWorker(true);
+    setError('');
+    try {
+      const result = await apiRequest(`/organizations/${organization.id}/workers`, {
+        method: 'POST',
+        body: workerForm,
+      });
+      setMembers((current) => [...current, result.worker]);
+      setWorkerForm({ fullName: '', email: '', password: '', role: 'TECHNICIAN', facilityIds: [] });
+      onNotify(`Worker account created for ${result.worker.user.fullName}.`);
+    } catch (cause) { setError(cause.message); }
+    finally { setCreatingWorker(false); }
+  }
+
+  function toggleWorkerFacility(facilityId) {
+    setWorkerForm((current) => ({
+      ...current,
+      facilityIds: current.facilityIds.includes(facilityId)
+        ? current.facilityIds.filter((id) => id !== facilityId)
+        : [...current.facilityIds, facilityId],
+    }));
+  }
+
   async function copyInviteLink() {
     try { await globalThis.navigator.clipboard.writeText(inviteLink); onNotify('Invitation link copied.'); }
     catch { setError('Clipboard access is unavailable. Select and copy the invitation link.'); }
@@ -157,16 +197,44 @@ function OrganizationSettings({ session, onSessionChanged, onNotify }) {
   ];
   const roleOptions = ['OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT'].map((role) => ({ value: role, label: role.charAt(0) + role.slice(1).toLowerCase() }));
 
+  const workerRoleOptions = (isOwner
+    ? ['MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT']
+    : ['ANALYST', 'TECHNICIAN']
+  ).map((role) => ({ value: role, label: role.charAt(0) + role.slice(1).toLowerCase() }));
+
   return <section className="settings-section organization-settings">
-    <div className="settings-section-title"><div><h2>Organizations and members</h2><p>Manage your organizations and who can access them.</p></div><span className="settings-section-icon"><Icon name="facilities" size={17}/></span></div>
+    <div className="settings-section-title"><div><h2>Organizations and members</h2><p>Manage your organizations, worker accounts, and facility access.</p></div><span className="settings-section-icon"><Icon name="facilities" size={17}/></span></div>
     {error && <div className="form-error" role="alert">{error}</div>}
-    <div className="organization-current"><div><span className="field-label">ACTIVE ORGANIZATION</span><strong>{organization?.name ?? 'No active organization'}</strong></div><Badge>{organization?.role ?? 'No role'}</Badge></div>
+    <div className="organization-current"><div><span className="field-label">ACTIVE ORGANIZATION</span><strong>{organization?.name ?? 'No active organization'}</strong><small style={{ display: 'block', color: 'var(--muted)' }}>{organization?.kind ?? 'CONSUMER'} · {(organization?.category ?? 'GENERAL').replace(/_/g, ' ')}</small></div><Badge>{organization?.role ?? 'No role'}</Badge></div>
     {isOwner && <form className="organization-name-form" onSubmit={saveOrganizationName}><TextInput label="Organization name" minLength={2} maxLength={100} required value={organizationName} onChange={(event) => setOrganizationName(event.target.value)}/><Button type="submit" variant="secondary" disabled={savingName || organizationName === organization?.name}>{savingName ? 'Saving…' : 'Save name'}</Button></form>}
     <form className="create-organization-form" onSubmit={createOrganization}><TextInput label="Create another organization" placeholder="Organization name" minLength={2} maxLength={100} required value={newOrganizationName} onChange={(event) => setNewOrganizationName(event.target.value)}/><Button type="submit" variant="primary" disabled={creatingOrganization}>{creatingOrganization ? 'Creating…' : 'Create organization'}</Button><p>Creating it switches your current session to the new organization.</p></form>
+    {canCreateWorkers && <>
+      <form className="invite-form" onSubmit={createWorker} style={{ marginTop: 18 }}>
+        <div><h3>Create worker account</h3><p>{isOwner ? 'Owners can create Managers, Analysts, Technicians, and Support accounts and assign them to facilities.' : 'Managers can create Analyst and Technician accounts for facilities in this organization.'}</p></div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+          <TextInput label="Worker full name" required minLength={2} value={workerForm.fullName} onChange={(e) => setWorkerForm({ ...workerForm, fullName: e.target.value })} />
+          <TextInput label="Worker email" type="email" required value={workerForm.email} onChange={(e) => setWorkerForm({ ...workerForm, email: e.target.value })} />
+          <TextInput label="Initial password (12+ chars)" type="password" required minLength={12} value={workerForm.password} onChange={(e) => setWorkerForm({ ...workerForm, password: e.target.value })} />
+          <Select label="Role" value={workerForm.role} onChange={(e) => setWorkerForm({ ...workerForm, role: e.target.value })} options={workerRoleOptions} />
+        </div>
+        {facilities.length > 0 && ['MANAGER', 'TECHNICIAN'].includes(workerForm.role) && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, margin: '8px 0' }}>
+            <span className="field-label" style={{ width: '100%' }}>Assign to facilities:</span>
+            {facilities.map((fac) => (
+              <label key={fac.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input type="checkbox" checked={workerForm.facilityIds.includes(fac.id)} onChange={() => toggleWorkerFacility(fac.id)} />
+                {fac.name}
+              </label>
+            ))}
+          </div>
+        )}
+        <Button type="submit" variant="primary" disabled={creatingWorker}>{creatingWorker ? 'Creating account…' : 'Create worker account'}</Button>
+      </form>
+      <div className="members-section-heading"><div><h3>Team members</h3><p>Active members in this organization.</p></div><Badge>{members.length} members</Badge></div>
+      {loadingMembers ? <div className="members-loading"><span className="skeleton"/><span className="skeleton"/><span className="skeleton"/></div> : <DataTable columns={isOwner ? memberColumns : memberColumns.slice(0, 1)} rows={members} emptyTitle="No members yet" emptyDescription="Create a worker account above to add teammates."/>}
+    </>}
     {isOwner && <>
-      <div className="members-section-heading"><div><h3>Members</h3><p>Manage access in this organization.</p></div><Badge>{members.length} members</Badge></div>
-      {loadingMembers ? <div className="members-loading"><span className="skeleton"/><span className="skeleton"/><span className="skeleton"/></div> : <DataTable columns={memberColumns} rows={members} emptyTitle="No members yet" emptyDescription="Invite a teammate to share this organization."/>}
-      <form className="invite-form" onSubmit={invite}><div><h3>Invite someone</h3><p>Create a secure link and send it to the person you’re inviting.</p></div><div className="invite-fields"><TextInput label="Work email" type="email" autoComplete="email" required value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)}/><Select label="Organization role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value)} options={roleOptions}/><Button type="submit" variant="primary">Create invitation</Button></div>{inviteLink && <div className="invite-link-field"><TextInput label="Invitation link" readOnly value={inviteLink}/><Button type="button" variant="secondary" onClick={copyInviteLink}>Copy link</Button></div>}</form>
+      <form className="invite-form" onSubmit={invite}><div><h3>Or invite via link</h3><p>Create a secure link and send it to someone who already has or wants to register their own account.</p></div><div className="invite-fields"><TextInput label="Work email" type="email" autoComplete="email" required value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)}/><Select label="Organization role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value)} options={roleOptions}/><Button type="submit" variant="secondary">Create invitation</Button></div>{inviteLink && <div className="invite-link-field"><TextInput label="Invitation link" readOnly value={inviteLink}/><Button type="button" variant="secondary" onClick={copyInviteLink}>Copy link</Button></div>}</form>
       <div className="members-section-heading"><div><h3>Invitations</h3><p>Invitations expire after seven days.</p></div></div>
       <DataTable columns={invitationColumns} rows={invitations} emptyTitle="No invitations yet" emptyDescription="Invitations you create will appear here."/>
     </>}

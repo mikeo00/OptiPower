@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   Badge,
@@ -24,6 +25,8 @@ const PRIORITY_TONE = { LOW: 'muted', MEDIUM: 'neutral', HIGH: 'warning', URGENT
 
 export function SupportPage({ role, onNotify }) {
   const isStaff = role === 'owner' || role === 'manager' || role === 'support';
+  const isOwnerOrManager = role === 'owner' || role === 'manager';
+  const location = useLocation();
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [data, setData] = useState(null);
@@ -41,8 +44,27 @@ export function SupportPage({ role, onNotify }) {
     category: 'OPERATIONAL',
     priority: 'MEDIUM',
     facilityId: '',
+    assignedToId: '',
+    targetOrganizationId: '',
+    alertId: '',
     initialMessage: '',
   });
+
+  useEffect(() => {
+    const prefill = location.state?.prefillTicket;
+    if (!prefill) return;
+    setTicketForm({
+      subject: prefill.subject ?? '',
+      category: prefill.category ?? 'OPERATIONAL',
+      priority: prefill.priority ?? 'MEDIUM',
+      facilityId: prefill.facilityId ?? '',
+      assignedToId: prefill.assignedToId ?? '',
+      targetOrganizationId: prefill.targetOrganizationId ?? '',
+      alertId: prefill.alertId ?? '',
+      initialMessage: prefill.initialMessage ?? '',
+    });
+    setModalOpen(true);
+  }, [location.state]);
 
   const loadTickets = useCallback(async () => {
     setError('');
@@ -113,11 +135,23 @@ export function SupportPage({ role, onNotify }) {
           category: ticketForm.category,
           priority: ticketForm.priority,
           facilityId: ticketForm.facilityId || null,
+          assignedToId: ticketForm.assignedToId || null,
+          targetOrganizationId: ticketForm.targetOrganizationId || null,
+          alertId: ticketForm.alertId || null,
           initialMessage: ticketForm.initialMessage,
         },
       });
       setModalOpen(false);
-      setTicketForm({ subject: '', category: 'OPERATIONAL', priority: 'MEDIUM', facilityId: '', initialMessage: '' });
+      setTicketForm({
+        subject: '',
+        category: 'OPERATIONAL',
+        priority: 'MEDIUM',
+        facilityId: '',
+        assignedToId: '',
+        targetOrganizationId: '',
+        alertId: '',
+        initialMessage: '',
+      });
       setSelectedTicketId(res.ticket.id);
       onNotify?.('Support ticket created.');
       await loadTickets();
@@ -218,6 +252,7 @@ export function SupportPage({ role, onNotify }) {
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <Badge tone={STATUS_TONE[t.status] ?? 'neutral'}>{t.status.replace(/_/g, ' ')}</Badge>
                     <Badge tone={PRIORITY_TONE[t.priority] ?? 'neutral'}>{t.priority}</Badge>
+                    {t.targetOrganization && <Badge tone="green">To: {t.targetOrganization.name}</Badge>}
                   </div>
                   <strong style={{ fontSize: 13 }}>{t.subject}</strong>
                   <small style={{ color: 'var(--muted)' }}>
@@ -369,6 +404,26 @@ export function SupportPage({ role, onNotify }) {
             onChange={(e) => setTicketForm({ ...ticketForm, facilityId: e.target.value })}
             options={[{ value: '', label: 'Organization-wide' }, ...(data?.facilities ?? []).map((f) => ({ value: f.id, label: f.name }))]}
           />
+          <Select
+            label="Assign to member (optional)"
+            value={ticketForm.assignedToId}
+            onChange={(e) => setTicketForm({ ...ticketForm, assignedToId: e.target.value })}
+            options={[
+              { value: '', label: 'Unassigned' },
+              ...(data?.agents ?? []).map((a) => ({ value: a.id, label: `${a.fullName} (${a.role})` })),
+            ]}
+          />
+          {isOwnerOrManager && data?.providers?.length > 0 && (
+            <Select
+              label="Send ticket to (optional Provider)"
+              value={ticketForm.targetOrganizationId}
+              onChange={(e) => setTicketForm({ ...ticketForm, targetOrganizationId: e.target.value })}
+              options={[
+                { value: '', label: 'Internal team only' },
+                ...data.providers.map((p) => ({ value: p.id, label: `Provider: ${p.name}` })),
+              ]}
+            />
+          )}
           <TextInput label="Message" required value={ticketForm.initialMessage} onChange={(e) => setTicketForm({ ...ticketForm, initialMessage: e.target.value })} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   Badge,
@@ -17,6 +18,8 @@ const STATUS_TONE = { OPEN: 'danger', ACKNOWLEDGED: 'warning', RESOLVED: 'succes
 
 export function NotificationsPage({ role, onNotify }) {
   const canManage = role === 'owner' || role === 'manager' || role === 'technician';
+  const isOwnerOrManager = role === 'owner' || role === 'manager';
+  const navigate = useNavigate();
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
@@ -240,6 +243,49 @@ export function NotificationsPage({ role, onNotify }) {
                 )}
                 {canManage && alert.status !== 'RESOLVED' && (
                   <Button size="sm" variant="primary" onClick={() => updateAlert(alert.id, 'resolve')}>Resolve</Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    navigate('/support', {
+                      state: {
+                        prefillTicket: {
+                          subject: `Action: ${alert.title}`,
+                          category: 'OPERATIONAL',
+                          priority: alert.severity === 'CRITICAL' ? 'URGENT' : 'HIGH',
+                          facilityId: alert.facilityId ?? '',
+                          alertId: alert.id,
+                          initialMessage: `Escalated from alert: ${alert.message}`,
+                        },
+                      },
+                    })
+                  }
+                >
+                  Open ticket to member
+                </Button>
+                {isOwnerOrManager && (alert.metadata?.fromProviderId || (alert.facility?.providerConnectionStatus === 'APPROVED' && alert.facility?.providerId)) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      navigate('/support', {
+                        state: {
+                          prefillTicket: {
+                            subject: `Provider inquiry: ${alert.title}`,
+                            category: 'OPERATIONAL',
+                            priority: alert.severity === 'CRITICAL' ? 'URGENT' : 'HIGH',
+                            facilityId: alert.facilityId ?? '',
+                            alertId: alert.id,
+                            targetOrganizationId: alert.metadata?.fromProviderId ?? alert.facility?.providerId,
+                            initialMessage: `Regarding alert: ${alert.message}`,
+                          },
+                        },
+                      })
+                    }
+                  >
+                    Discuss with provider
+                  </Button>
                 )}
               </div>
             </Card>

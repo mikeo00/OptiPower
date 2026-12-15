@@ -3,13 +3,14 @@ import { z } from 'zod';
 import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+import { computeZoneLoad } from '../services/zoneLoadCalculator.js';
 
 export const facilitiesRouter = Router();
 
 const facilityBodySchema = z.object({
   name: z.string().trim().min(2).max(120),
   address: z.string().trim().min(2).max(240),
-  facilityType: z.enum(['FACTORY', 'HOTEL', 'HOSPITAL', 'COMMERCIAL', 'INDUSTRIAL']),
+  facilityType: z.enum(['FACTORY', 'HOTEL', 'HOSPITAL', 'COMMERCIAL', 'INDUSTRIAL', 'CIVILIAN']),
   buildingAreaSqm: z.coerce.number().positive().max(10_000_000),
   operatingSchedule: z.string().trim().min(2).max(120),
   energyTariff: z.string().trim().min(2).max(120),
@@ -17,11 +18,14 @@ const facilityBodySchema = z.object({
   timeZone: z.string().trim().min(2).max(80),
   latitude: z.coerce.number().min(-90).max(90).nullable().optional(),
   longitude: z.coerce.number().min(-180).max(180).nullable().optional(),
+  providerId: z.string().min(1).nullable().optional(),
+  providerTariffPlanId: z.string().min(1).nullable().optional(),
+  zones: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
 const listQuerySchema = z.object({
   search: z.string().trim().optional().default(''),
-  type: z.enum(['ALL', 'FACTORY', 'HOTEL', 'HOSPITAL', 'COMMERCIAL', 'INDUSTRIAL']).optional().default('ALL'),
+  type: z.enum(['ALL', 'FACTORY', 'HOTEL', 'HOSPITAL', 'COMMERCIAL', 'INDUSTRIAL', 'CIVILIAN']).optional().default('ALL'),
   sort: z.enum(['name', 'area', 'createdAt']).optional().default('createdAt'),
   order: z.enum(['asc', 'desc']).optional().default('desc'),
 });
@@ -46,15 +50,20 @@ function hashSeed(input) {
   return Math.abs(h);
 }
 
-function buildFacilityMetrics(facility) {
+function buildFacilityMetrics(facility, latestMeasurement = null, openAlertCount = null) {
   const seed = hashSeed(facility.id);
   const areaFactor = Math.max(0.5, facility.buildingAreaSqm / 2500);
-  const currentConsumptionKw = Math.round((85 + (seed % 140)) * areaFactor);
+  const zoneInfo = computeZoneLoad(facility.facilityType, facility.zones);
+  const baseLoadKw = facility.estimatedBaseLoadKw ?? zoneInfo.estimatedBaseLoadKw ?? Math.round((85 + (seed % 140)) * areaFactor);
+  const currentConsumptionKw = latestMeasurement ? Math.round(latestMeasurement.powerDemandKw) : Math.round(baseLoadKw);
   const dailyKwh = Math.round(currentConsumptionKw * 18.5);
-  const monthlyCostUsd = Math.round(dailyKwh * 30 * 0.14 * 100) / 100;
-  const renewablePct = 22 + (seed % 42);
+  const tariffRate = facility.providerTariffPlan?.shoulderRate ?? 0.14;
+  const monthlyCostUsd = Math.round(dailyKwh * 30 * tariffRate * 100) / 100;
+  const renewablePct = latestMeasurement && latestMeasurement.powerDemandKw > 0
+    ? Math.min(100, Math.round((latestMeasurement.renewableKw / latestMeasurement.powerDemandKw) * 100))
+    : 22 + (seed % 42);
   const efficiencyScore = Math.min(96, 68 + Math.round(renewablePct * 0.45));
-  const activeAlerts = seed % 4;
+  const activeAlerts = openAlertCount != null ? openAlertCount : (seed % 4);
   return {
     currentConsumptionKw,
     dailyKwh,
@@ -62,6 +71,7 @@ function buildFacilityMetrics(facility) {
     renewablePct,
     efficiencyScore,
     activeAlerts,
+    zoneBreakdown: zoneInfo.breakdown,
   };
 }
 
@@ -248,19 +258,35 @@ facilitiesRouter.post(
   requireCsrf,
   requireRole('OWNER', 'MANAGER'),
   asyncHandler(async (req, res) => {
+    const org = await prisma.organization.findUnique({
+      where: { id: req.tenant.organizationId },
+      select: { kind: true },
+    });
+    if (org?.kind === 'PROVIDER') {
+      throw httpError(403, 'PROVIDER_CANNOT_CREATE_FACILITIES', 'Electricity Provider organizations cannot create consumer facilities');
+    }
+
     const parsed = facilityBodySchema.safeParse(req.body);
     if (!parsed.success) {
       throw httpError(400, 'INVALID_FACILITY', 'Provide valid facility details');
     }
 
+    const zoneCalc = computeZoneLoad(parsed.data.facilityType, parsed.data.zones);
+    const hasProvider = Boolean(parsed.data.providerId);
+
     const facility = await prisma.facility.create({
       data: {
         organizationId: req.tenant.organizationId,
         ...parsed.data,
+        providerConnectionStatus: hasProvider ? 'PENDING' : 'NONE',
+        providerTariffPlanId: hasProvider ? (parsed.data.providerTariffPlanId ?? null) : null,
+        estimatedBaseLoadKw: zoneCalc.estimatedBaseLoadKw,
         latitude: parsed.data.latitude ?? null,
         longitude: parsed.data.longitude ?? null,
       },
       include: {
+        provider: { select: { id: true, name: true } },
+        providerTariffPlan: true,
         assignments: {
           include: { user: { select: { id: true, fullName: true, email: true } } },
         },
@@ -288,6 +314,8 @@ facilitiesRouter.get(
         organizationId: req.tenant.organizationId,
       },
       include: {
+        provider: { select: { id: true, name: true } },
+        providerTariffPlan: true,
         assignments: {
           include: { user: { select: { id: true, fullName: true, email: true } } },
         },
@@ -295,7 +323,14 @@ facilitiesRouter.get(
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
-    const dashboard = buildFacilityDashboard(facility);
+    const [latestMeasurement, openAlertCount] = await Promise.all([
+      prisma.energyMeasurement.findFirst({ where: { facilityId: facility.id }, orderBy: { recordedAt: 'desc' } }),
+      prisma.alert.count({ where: { facilityId: facility.id, status: { not: 'RESOLVED' } } }),
+    ]);
+    const dashboard = {
+      ...buildFacilityDashboard(facility),
+      metrics: buildFacilityMetrics(facility, latestMeasurement, openAlertCount),
+    };
     res.json({
       success: true,
       data: {
@@ -318,14 +353,37 @@ facilitiesRouter.patch(
 
     const existing = await prisma.facility.findFirst({
       where: { id: req.params.facilityId, organizationId: req.tenant.organizationId },
-      select: { id: true },
+      select: { id: true, facilityType: true, zones: true, providerId: true, providerTariffPlanId: true },
     });
     if (!existing) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
+    const nextType = parsed.data.facilityType ?? existing.facilityType;
+    const nextZones = parsed.data.zones !== undefined ? parsed.data.zones : existing.zones;
+    const zoneCalc = computeZoneLoad(nextType, nextZones);
+
+    const extraData = {};
+    if (parsed.data.zones !== undefined || parsed.data.facilityType !== undefined) {
+      extraData.estimatedBaseLoadKw = zoneCalc.estimatedBaseLoadKw;
+    }
+    if (parsed.data.providerId !== undefined || parsed.data.providerTariffPlanId !== undefined) {
+      const nextProviderId = parsed.data.providerId !== undefined ? parsed.data.providerId : existing.providerId;
+      const nextPlanId = parsed.data.providerTariffPlanId !== undefined ? parsed.data.providerTariffPlanId : existing.providerTariffPlanId;
+      if (!nextProviderId) {
+        extraData.providerConnectionStatus = 'NONE';
+        extraData.providerTariffPlanId = null;
+        extraData.providerReviewedAt = null;
+      } else if (nextProviderId !== existing.providerId || nextPlanId !== existing.providerTariffPlanId) {
+        extraData.providerConnectionStatus = 'PENDING';
+        extraData.providerReviewedAt = null;
+      }
+    }
+
     const facility = await prisma.facility.update({
       where: { id: existing.id },
-      data: parsed.data,
+      data: { ...parsed.data, ...extraData },
       include: {
+        provider: { select: { id: true, name: true } },
+        providerTariffPlan: true,
         assignments: {
           include: { user: { select: { id: true, fullName: true, email: true } } },
         },

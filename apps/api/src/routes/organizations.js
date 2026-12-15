@@ -4,16 +4,40 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { setAccessCookie } from '../lib/authCookies.js';
 import { asyncHandler, httpError, success } from '../lib/http.js';
+import { hashPassword } from '../lib/passwords.js';
 import { prisma } from '../lib/prisma.js';
 import { createOpaqueToken, hashOpaqueToken } from '../lib/tokens.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 
 export const organizationRouter = Router();
 
-const organizationSchema = z.object({ name: z.string().trim().min(2).max(100) });
+const organizationSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  kind: z.enum(['CONSUMER', 'PROVIDER']).optional().default('CONSUMER'),
+  category: z
+    .enum([
+      'GENERAL',
+      'CIVILIAN_BUILDING',
+      'COMMERCIAL_CENTER',
+      'HOSPITAL',
+      'HOTEL',
+      'FACTORY',
+      'INDUSTRIAL',
+      'UTILITY_PROVIDER',
+    ])
+    .optional()
+    .default('GENERAL'),
+});
 const facilitySchema = z.object({ name: z.string().trim().min(2).max(100) });
 const invitationSchema = z.object({ email: z.email().trim().transform((value) => value.toLowerCase()), role: z.enum(['OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT']) });
 const roleSchema = z.object({ role: z.enum(['OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT']) });
+const createWorkerSchema = z.object({
+  fullName: z.string().trim().min(2).max(80),
+  email: z.email().trim().transform((value) => value.toLowerCase()),
+  password: z.string().min(12).max(128),
+  role: z.enum(['MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT']),
+  facilityIds: z.array(z.string().min(1)).max(30).optional().default([]),
+});
 
 organizationRouter.use(requireAuth);
 
@@ -21,16 +45,32 @@ organizationRouter.get('/', asyncHandler(async (req, res) => {
   const memberships = await prisma.membership.findMany({
     where: { userId: req.auth.userId },
     orderBy: { createdAt: 'asc' },
-    include: { organization: { select: { id: true, name: true } } },
+    include: { organization: { select: { id: true, name: true, kind: true, category: true } } },
   });
   return success(res, { organizations: memberships.map(({ organization, role }) => ({ ...organization, role })) });
 }));
 
 organizationRouter.post('/', requireCsrf, asyncHandler(async (req, res) => {
-  const { name } = organizationSchema.parse(req.body);
+  const { name, kind, category } = organizationSchema.parse(req.body);
+  const resolvedCategory = kind === 'PROVIDER' ? 'UTILITY_PROVIDER' : category;
   const organization = await prisma.$transaction(async (tx) => {
-    const created = await tx.organization.create({ data: { name } });
+    const created = await tx.organization.create({ data: { name, kind, category: resolvedCategory } });
     await tx.membership.create({ data: { userId: req.auth.userId, organizationId: created.id, role: 'OWNER' } });
+    if (kind === 'PROVIDER') {
+      await tx.providerTariffPlan.create({
+        data: {
+          organizationId: created.id,
+          name: 'Standard Grid TOU Plan',
+          offPeakRate: 0.09,
+          shoulderRate: 0.15,
+          peakRate: 0.26,
+          peakStartHour: 16,
+          peakEndHour: 21,
+          maxGridCapacityKw: 500,
+          isDefault: true,
+        },
+      });
+    }
     await tx.session.update({ where: { id: req.auth.sessionId }, data: { activeOrganizationId: created.id } });
     return created;
   });
@@ -78,18 +118,91 @@ organizationRouter.get('/:organizationId/facilities', requireOrganization, async
 }));
 
 organizationRouter.post('/:organizationId/facilities', requireCsrf, requireOrganization, requireRole('OWNER', 'MANAGER'), asyncHandler(async (req, res) => {
+  const org = await prisma.organization.findUnique({
+    where: { id: req.tenant.organizationId },
+    select: { kind: true },
+  });
+  if (org?.kind === 'PROVIDER') {
+    throw httpError(403, 'PROVIDER_CANNOT_CREATE_FACILITIES', 'Electricity Provider organizations cannot create consumer facilities');
+  }
   const { name } = facilitySchema.parse(req.body);
   const facility = await prisma.facility.create({ data: { organizationId: req.tenant.organizationId, name } });
   return success(res, { facility }, 201);
 }));
 
-organizationRouter.get('/:organizationId/members', requireOrganization, requireRole('OWNER'), asyncHandler(async (req, res) => {
+organizationRouter.get('/:organizationId/members', requireOrganization, requireRole('OWNER', 'MANAGER'), asyncHandler(async (req, res) => {
   const members = await prisma.membership.findMany({
     where: { organizationId: req.tenant.organizationId },
     orderBy: { createdAt: 'asc' },
-    include: { user: { select: { id: true, email: true, fullName: true } } },
+    include: {
+      user: {
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          facilityAssignments: {
+            where: { facility: { organizationId: req.tenant.organizationId } },
+            select: { facilityId: true, role: true },
+          },
+        },
+      },
+    },
   });
   return success(res, { members: members.map(({ id, role, createdAt, user }) => ({ id, role, createdAt, user })) });
+}));
+
+organizationRouter.post('/:organizationId/workers', requireCsrf, requireOrganization, requireRole('OWNER', 'MANAGER'), asyncHandler(async (req, res) => {
+  const data = createWorkerSchema.parse(req.body);
+  if (req.tenant.role === 'MANAGER' && !['ANALYST', 'TECHNICIAN'].includes(data.role)) {
+    throw httpError(403, 'ROLE_FORBIDDEN', 'Managers can only create Analyst or Technician worker accounts');
+  }
+
+  const validFacilities = data.facilityIds.length
+    ? await prisma.facility.findMany({
+        where: { id: { in: data.facilityIds }, organizationId: req.tenant.organizationId },
+        select: { id: true },
+      })
+    : [];
+
+  const passwordHash = await hashPassword(data.password);
+  const worker = await prisma.$transaction(async (tx) => {
+    let user = await tx.user.findUnique({ where: { email: data.email } });
+    if (!user) {
+      user = await tx.user.create({
+        data: { email: data.email, fullName: data.fullName, passwordHash },
+      });
+    }
+    const existingMember = await tx.membership.findUnique({
+      where: { userId_organizationId: { userId: user.id, organizationId: req.tenant.organizationId } },
+    });
+    if (existingMember) {
+      throw httpError(409, 'MEMBER_EXISTS', 'A user with this email is already a member of this organization');
+    }
+
+    const membership = await tx.membership.create({
+      data: { userId: user.id, organizationId: req.tenant.organizationId, role: data.role },
+    });
+
+    if (validFacilities.length && ['MANAGER', 'TECHNICIAN'].includes(data.role)) {
+      await tx.facilityAssignment.createMany({
+        data: validFacilities.map((f) => ({
+          facilityId: f.id,
+          userId: user.id,
+          role: data.role,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    return {
+      id: membership.id,
+      role: membership.role,
+      createdAt: membership.createdAt,
+      user: { id: user.id, email: user.email, fullName: user.fullName },
+    };
+  });
+
+  return success(res, { worker }, 201);
 }));
 
 organizationRouter.patch('/:organizationId/members/:userId', requireCsrf, requireOrganization, requireRole('OWNER'), asyncHandler(async (req, res) => {

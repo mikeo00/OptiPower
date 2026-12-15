@@ -71,7 +71,7 @@ alertsRouter.get(
       prisma.alert.findMany({
         where,
         include: {
-          facility: { select: { id: true, name: true } },
+          facility: { select: { id: true, name: true, providerId: true, providerConnectionStatus: true, provider: { select: { id: true, name: true } } } },
           asset: { select: { id: true, name: true, assetType: true } },
           acknowledgedBy: { select: { id: true, fullName: true } },
           resolvedBy: { select: { id: true, fullName: true } },

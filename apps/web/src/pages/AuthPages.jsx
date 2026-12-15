@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { Icon } from '../components/Icon.jsx';
-import { Badge, Button, TextInput } from '../components/ui/index.jsx';
+import { Badge, Button, Select, TextInput } from '../components/ui/index.jsx';
 import { ApiError, apiRequest } from '../lib/api.js';
 
 function getNextPath(search) {
@@ -57,6 +57,8 @@ export function RegisterPage() {
   const invitationToken = searchParams.get('invitation') || undefined;
   const [fullName, setFullName] = useState('');
   const [organizationName, setOrganizationName] = useState('');
+  const [organizationKind, setOrganizationKind] = useState('CONSUMER');
+  const [organizationCategory, setOrganizationCategory] = useState('HOSPITAL');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -68,7 +70,15 @@ export function RegisterPage() {
     setError('');
     setSubmitting(true);
     try {
-      await register({ fullName, email, password, organizationName: organizationName || undefined, invitationToken });
+      await register({
+        fullName,
+        email,
+        password,
+        organizationName: organizationName || undefined,
+        organizationKind: invitationToken ? undefined : organizationKind,
+        organizationCategory: invitationToken ? undefined : (organizationKind === 'PROVIDER' ? 'UTILITY_PROVIDER' : organizationCategory),
+        invitationToken,
+      });
       navigate(getNextPath(location.search), { replace: true });
     } catch (cause) { setError(cause instanceof ApiError ? cause.message : 'Unable to create the account. Try again.'); }
     finally { setSubmitting(false); }
@@ -79,7 +89,35 @@ export function RegisterPage() {
       <FormError message={error}/>
       <TextInput label="Full name" autoComplete="name" minLength={2} maxLength={80} required value={fullName} onChange={(event) => setFullName(event.target.value)} />
       <TextInput label="Work email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
-      {!invitationToken && <TextInput label="Organization name" autoComplete="organization" minLength={2} maxLength={100} required value={organizationName} onChange={(event) => setOrganizationName(event.target.value)} />}
+      {!invitationToken && (
+        <>
+          <TextInput label="Organization name" autoComplete="organization" minLength={2} maxLength={100} required value={organizationName} onChange={(event) => setOrganizationName(event.target.value)} />
+          <Select
+            label="Organization type"
+            value={organizationKind}
+            onChange={(event) => setOrganizationKind(event.target.value)}
+            options={[
+              { value: 'CONSUMER', label: 'Consumer Organization (Hospital, Hotel, Building, Factory)' },
+              { value: 'PROVIDER', label: 'Electricity Provider Company (Utility / Grid Operator)' },
+            ]}
+          />
+          {organizationKind === 'CONSUMER' && (
+            <Select
+              label="Organization category"
+              value={organizationCategory}
+              onChange={(event) => setOrganizationCategory(event.target.value)}
+              options={[
+                { value: 'HOSPITAL', label: 'Hospital / Healthcare' },
+                { value: 'HOTEL', label: 'Hotel / Hospitality' },
+                { value: 'CIVILIAN_BUILDING', label: 'Civilian / Residential Building' },
+                { value: 'COMMERCIAL_CENTER', label: 'Commercial Center / Mall' },
+                { value: 'FACTORY', label: 'Factory / Manufacturing' },
+                { value: 'INDUSTRIAL', label: 'Industrial Facility' },
+              ]}
+            />
+          )}
+        </>
+      )}
       <TextInput label="Password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={password} onChange={(event) => setPassword(event.target.value)} />
       <p className="password-hint">Use at least 12 characters.</p>
       <Button type="submit" variant="primary" className="auth-submit" disabled={submitting}>{submitting ? 'Creating account…' : 'Create account'} {!submitting && <Icon name="arrow" size={16}/>}</Button>

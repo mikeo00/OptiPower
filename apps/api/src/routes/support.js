@@ -15,6 +15,9 @@ const createTicketSchema = z.object({
   category: z.string().trim().min(2).max(50).default('OPERATIONAL'),
   priority: z.enum(TICKET_PRIORITIES).default('MEDIUM'),
   facilityId: z.string().min(1).nullable().optional(),
+  assignedToId: z.string().min(1).nullable().optional(),
+  targetOrganizationId: z.string().min(1).nullable().optional(),
+  alertId: z.string().min(1).nullable().optional(),
   initialMessage: z.string().trim().min(2).max(2000),
 });
 
@@ -39,14 +42,19 @@ supportRouter.get(
     const priority = TICKET_PRIORITIES.includes(String(req.query.priority)) ? String(req.query.priority) : undefined;
     const canSeeInternal = ['OWNER', 'MANAGER', 'SUPPORT'].includes(req.tenant.role);
 
-    const [tickets, members, facilities, operationalLogs] = await Promise.all([
+    const [tickets, members, facilities, approvedProviders, operationalLogs] = await Promise.all([
       prisma.supportTicket.findMany({
         where: {
-          organizationId: req.tenant.organizationId,
+          OR: [
+            { organizationId: req.tenant.organizationId },
+            { targetOrganizationId: req.tenant.organizationId },
+          ],
           ...(status ? { status } : {}),
           ...(priority ? { priority } : {}),
         },
         include: {
+          organization: { select: { id: true, name: true } },
+          targetOrganization: { select: { id: true, name: true } },
           facility: { select: { id: true, name: true } },
           createdBy: { select: { id: true, fullName: true, email: true } },
           assignedTo: { select: { id: true, fullName: true, email: true } },
@@ -56,16 +64,22 @@ supportRouter.get(
         take: 40,
       }),
       prisma.membership.findMany({
-        where: {
-          organizationId: req.tenant.organizationId,
-          role: { in: ['OWNER', 'MANAGER', 'SUPPORT'] },
-        },
+        where: { organizationId: req.tenant.organizationId },
         include: { user: { select: { id: true, fullName: true, email: true } } },
+        orderBy: { createdAt: 'asc' },
       }),
       prisma.facility.findMany({
         where: { organizationId: req.tenant.organizationId },
         select: { id: true, name: true },
         orderBy: { name: 'asc' },
+      }),
+      prisma.facility.findMany({
+        where: {
+          organizationId: req.tenant.organizationId,
+          providerConnectionStatus: 'APPROVED',
+          providerId: { not: null },
+        },
+        select: { provider: { select: { id: true, name: true } } },
       }),
       canSeeInternal
         ? prisma.alert.findMany({
@@ -85,12 +99,18 @@ supportRouter.get(
         : Promise.resolve([]),
     ]);
 
+    const providerMap = new Map();
+    for (const row of approvedProviders) {
+      if (row.provider) providerMap.set(row.provider.id, row.provider);
+    }
+
     res.json({
       success: true,
       data: {
         tickets,
         agents: members.map((m) => ({ ...m.user, role: m.role })),
         facilities,
+        providers: [...providerMap.values()],
         operationalLogs,
       },
     });
@@ -105,9 +125,14 @@ supportRouter.get(
     const ticket = await prisma.supportTicket.findFirst({
       where: {
         id: req.params.ticketId,
-        organizationId: req.tenant.organizationId,
+        OR: [
+          { organizationId: req.tenant.organizationId },
+          { targetOrganizationId: req.tenant.organizationId },
+        ],
       },
       include: {
+        organization: { select: { id: true, name: true } },
+        targetOrganization: { select: { id: true, name: true } },
         facility: { select: { id: true, name: true } },
         createdBy: { select: { id: true, fullName: true, email: true } },
         assignedTo: { select: { id: true, fullName: true, email: true } },
@@ -143,10 +168,39 @@ supportRouter.post(
       if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
     }
 
+    const targetOrganizationId = parsed.data.targetOrganizationId || null;
+    if (targetOrganizationId) {
+      if (!['OWNER', 'MANAGER'].includes(req.tenant.role)) {
+        throw httpError(403, 'ROLE_FORBIDDEN', 'Only Managers or Owners can open tickets to an Electricity Provider');
+      }
+      const connected = await prisma.facility.findFirst({
+        where: {
+          organizationId: req.tenant.organizationId,
+          providerId: targetOrganizationId,
+          providerConnectionStatus: 'APPROVED',
+        },
+        select: { id: true },
+      });
+      if (!connected) {
+        throw httpError(403, 'PROVIDER_NOT_CONNECTED', 'You can only open tickets to an approved connected provider');
+      }
+    }
+
+    const assignedToId = parsed.data.assignedToId || null;
+    if (assignedToId) {
+      const member = await prisma.membership.findUnique({
+        where: { userId_organizationId: { userId: assignedToId, organizationId: req.tenant.organizationId } },
+      });
+      if (!member) throw httpError(404, 'ASSIGNEE_NOT_FOUND', 'Assignee is not a member of this organization');
+    }
+
     const ticket = await prisma.supportTicket.create({
       data: {
         organizationId: req.tenant.organizationId,
+        targetOrganizationId,
         facilityId,
+        alertId: parsed.data.alertId ?? null,
+        assignedToId,
         createdById: req.auth.userId,
         subject: parsed.data.subject,
         category: parsed.data.category,
@@ -161,6 +215,8 @@ supportRouter.post(
         },
       },
       include: {
+        organization: { select: { id: true, name: true } },
+        targetOrganization: { select: { id: true, name: true } },
         facility: { select: { id: true, name: true } },
         createdBy: { select: { id: true, fullName: true, email: true } },
         assignedTo: { select: { id: true, fullName: true, email: true } },
@@ -172,6 +228,9 @@ supportRouter.post(
     });
 
     broadcastOrgEvent(req.app, req.tenant.organizationId, 'support:ticket_created', ticket);
+    if (targetOrganizationId) {
+      broadcastOrgEvent(req.app, targetOrganizationId, 'support:ticket_created', ticket);
+    }
     res.status(201).json({ success: true, data: { ticket } });
   })
 );
@@ -187,7 +246,13 @@ supportRouter.patch(
     }
 
     const existing = await prisma.supportTicket.findFirst({
-      where: { id: req.params.ticketId, organizationId: req.tenant.organizationId },
+      where: {
+        id: req.params.ticketId,
+        OR: [
+          { organizationId: req.tenant.organizationId },
+          { targetOrganizationId: req.tenant.organizationId },
+        ],
+      },
     });
     if (!existing) throw httpError(404, 'TICKET_NOT_FOUND', 'Support ticket not found');
 
@@ -230,7 +295,10 @@ supportRouter.patch(
       },
     });
 
-    broadcastOrgEvent(req.app, req.tenant.organizationId, 'support:ticket_updated', ticket);
+    broadcastOrgEvent(req.app, existing.organizationId, 'support:ticket_updated', ticket);
+    if (existing.targetOrganizationId) {
+      broadcastOrgEvent(req.app, existing.targetOrganizationId, 'support:ticket_updated', ticket);
+    }
     res.json({ success: true, data: { ticket } });
   })
 );
@@ -246,7 +314,13 @@ supportRouter.post(
     }
 
     const ticket = await prisma.supportTicket.findFirst({
-      where: { id: req.params.ticketId, organizationId: req.tenant.organizationId },
+      where: {
+        id: req.params.ticketId,
+        OR: [
+          { organizationId: req.tenant.organizationId },
+          { targetOrganizationId: req.tenant.organizationId },
+        ],
+      },
     });
     if (!ticket) throw httpError(404, 'TICKET_NOT_FOUND', 'Support ticket not found');
 
@@ -270,10 +344,16 @@ supportRouter.post(
       }),
     ]);
 
-    broadcastOrgEvent(req.app, req.tenant.organizationId, 'support:message', {
+    broadcastOrgEvent(req.app, ticket.organizationId, 'support:message', {
       ticketId: ticket.id,
       message,
     });
+    if (ticket.targetOrganizationId) {
+      broadcastOrgEvent(req.app, ticket.targetOrganizationId, 'support:message', {
+        ticketId: ticket.id,
+        message,
+      });
+    }
 
     res.status(201).json({ success: true, data: { message } });
   })
