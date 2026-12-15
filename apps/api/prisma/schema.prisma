@@ -1,0 +1,605 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Organization {
+  id           String               @id @default(cuid())
+  name         String
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  facilities   Facility[]
+  memberships  Membership[]
+  invitations  OrganizationInvitation[]
+  sessions     Session[]
+  dashboardLayouts DashboardLayout[]
+  energyAssets     EnergyAsset[]
+  energyDiagrams   EnergyDiagram[]
+  measurements     EnergyMeasurement[]
+  forecastRuns     ForecastRun[]
+  optimizationRuns OptimizationRun[]
+  optimizationRecommendations OptimizationRecommendation[]
+  alerts           Alert[]
+  reports          Report[]
+  reportSchedules  ReportSchedule[]
+  supportTickets   SupportTicket[]
+  supportMessages  SupportMessage[]
+  auditLogs        AuditLog[]
+}
+
+model Facility {
+  id                String               @id @default(cuid())
+  organizationId    String
+  organization      Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name              String
+  address           String               @default("")
+  facilityType      FacilityType         @default(COMMERCIAL)
+  buildingAreaSqm   Float                @default(2500)
+  operatingSchedule String               @default("24/7")
+  energyTariff      String               @default("Standard Commercial ($0.14/kWh)")
+  gridConnection    String               @default("3-Phase 400V / 500 kVA")
+  timeZone          String               @default("UTC")
+  latitude          Float?
+  longitude         Float?
+  assignments       FacilityAssignment[]
+  energyAssets      EnergyAsset[]
+  energyDiagram     EnergyDiagram?
+  measurements      EnergyMeasurement[]
+  forecastRuns      ForecastRun[]
+  optimizationRuns  OptimizationRun[]
+  alerts            Alert[]
+  reports           Report[]
+  reportSchedules   ReportSchedule[]
+  supportTickets    SupportTicket[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@index([organizationId])
+}
+
+enum FacilityType {
+  FACTORY
+  HOTEL
+  HOSPITAL
+  COMMERCIAL
+  INDUSTRIAL
+}
+
+model FacilityAssignment {
+  id         String     @id @default(cuid())
+  facilityId String
+  userId     String
+  role       MemberRole
+  createdAt  DateTime   @default(now())
+  facility   Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, userId])
+  @@index([userId])
+}
+
+model User {
+  id                String                   @id @default(cuid())
+  email             String                   @unique
+  fullName          String
+  passwordHash      String
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+  memberships       Membership[]
+  sessions          Session[]
+  invitationsSent   OrganizationInvitation[] @relation("InvitedBy")
+  passwordResets    PasswordReset[]
+  dashboardLayouts  DashboardLayout[]
+  facilityAssignments FacilityAssignment[]
+  forecastRunsRequested     ForecastRun[]                @relation("ForecastRequestedBy")
+  optimizationRunsRequested OptimizationRun[]            @relation("OptimizationRequestedBy")
+  recommendationsReviewed   OptimizationRecommendation[] @relation("RecommendationReviewedBy")
+  alertsCreated             Alert[]                      @relation("AlertCreatedBy")
+  alertsAcknowledged        Alert[]                      @relation("AlertAcknowledgedBy")
+  alertsResolved            Alert[]                      @relation("AlertResolvedBy")
+  reportsRequested          Report[]                     @relation("ReportRequestedBy")
+  reportSchedulesCreated    ReportSchedule[]             @relation("ScheduleCreatedBy")
+  ticketsCreated            SupportTicket[]              @relation("TicketCreatedBy")
+  ticketsAssigned           SupportTicket[]              @relation("TicketAssignedTo")
+  supportMessagesSent       SupportMessage[]             @relation("MessageSender")
+  auditLogs                 AuditLog[]
+}
+
+model Membership {
+  id             String       @id @default(cuid())
+  userId         String
+  organizationId String
+  role           MemberRole
+  createdAt      DateTime     @default(now())
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId, role])
+}
+
+enum MemberRole {
+  OWNER
+  MANAGER
+  ANALYST
+  TECHNICIAN
+  SUPPORT
+}
+
+model Session {
+  id                   String        @id @default(cuid())
+  userId               String
+  activeOrganizationId String?
+  tokenHash            String        @unique
+  expiresAt            DateTime
+  lastUsedAt           DateTime      @default(now())
+  revokedAt            DateTime?
+  createdAt            DateTime      @default(now())
+  user                 User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeOrganization   Organization? @relation(fields: [activeOrganizationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model OrganizationInvitation {
+  id             String       @id @default(cuid())
+  organizationId String
+  email          String
+  role           MemberRole
+  tokenHash      String       @unique
+  invitedById    String
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy      User         @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, email, acceptedAt])
+}
+
+model PasswordReset {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+}
+
+model DashboardLayout {
+  id             String       @id @default(cuid())
+  userId         String
+  organizationId String
+  widgets        Json
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+}
+
+enum AssetType {
+  GRID_CONNECTION
+  SOLAR_PANELS
+  BATTERY_STORAGE
+  DIESEL_GENERATOR
+  ENERGY_METER
+  SMART_SENSOR
+  MAIN_DISTRIBUTION
+}
+
+enum AssetStatus {
+  ONLINE
+  OFFLINE
+  WARNING
+  FAULT
+  STANDBY
+}
+
+model EnergyAsset {
+  id               String       @id @default(cuid())
+  organizationId   String
+  facilityId       String
+  name             String
+  assetType        AssetType
+  status           AssetStatus  @default(ONLINE)
+  capacityKw       Float        @default(100)
+  currentPowerKw   Float        @default(0)
+  batteryChargePct Float?
+  metadata         Json?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility         Facility     @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  measurements     EnergyMeasurement[]
+  alerts           Alert[]
+
+  @@index([organizationId, facilityId])
+}
+
+model EnergyDiagram {
+  id             String       @id @default(cuid())
+  organizationId String
+  facilityId     String       @unique
+  nodes          Json
+  edges          Json
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility       Facility     @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+}
+
+enum DataSourceType {
+  SENSOR
+  SIMULATED
+  EXTERNAL_API
+}
+
+model EnergyMeasurement {
+  id             String         @id @default(cuid())
+  organizationId String
+  facilityId     String
+  assetId        String?
+  dataSource     DataSourceType @default(SENSOR)
+  consumptionKwh Float
+  powerDemandKw  Float
+  voltageV       Float?
+  currentA       Float?
+  renewableKw    Float          @default(0)
+  batterySocPct  Float?
+  gridImportKw   Float          @default(0)
+  gridExportKw   Float          @default(0)
+  isAnomaly      Boolean        @default(false)
+  anomalyReason  String?
+  recordedAt     DateTime       @default(now())
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility       Facility       @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  asset          EnergyAsset?   @relation(fields: [assetId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, facilityId, recordedAt])
+  @@index([assetId, recordedAt])
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum ForecastGranularity {
+  HOURLY
+  DAILY
+}
+
+enum ForecastOrigin {
+  SIMULATED
+  BASELINE
+  MODEL
+}
+
+model ForecastRun {
+  id                  String              @id @default(cuid())
+  organizationId      String
+  facilityId          String
+  requestedById       String?
+  granularity         ForecastGranularity @default(HOURLY)
+  horizonCount        Int                 @default(24)
+  algorithm           String              @default("SEASONAL_MOVING_AVG")
+  origin              ForecastOrigin      @default(BASELINE)
+  status              JobStatus           @default(QUEUED)
+  errorMessage        String?
+  forecastedPeakKw    Float?
+  forecastedTotalKwh  Float?
+  forecastedCostUsd   Float?
+  maeKwh              Float?
+  mapePct             Float?
+  rmseKwh             Float?
+  assumptions         Json?
+  historicalSeries    Json?
+  startedAt           DateTime?
+  completedAt         DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  organization        Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility            Facility            @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  requestedBy         User?               @relation("ForecastRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  points              ForecastPoint[]
+
+  @@index([organizationId, facilityId, createdAt])
+}
+
+model ForecastPoint {
+  id                String      @id @default(cuid())
+  forecastRunId     String
+  targetAt          DateTime
+  predictedKwh      Float
+  predictedDemandKw Float
+  lowerBoundKwh     Float
+  upperBoundKwh     Float
+  predictedCostUsd  Float
+  actualKwh         Float?
+  actualDemandKw    Float?
+  forecastRun       ForecastRun @relation(fields: [forecastRunId], references: [id], onDelete: Cascade)
+
+  @@index([forecastRunId, targetAt])
+}
+
+enum OptimizationObjective {
+  BALANCED
+  MINIMIZE_COST
+  MAXIMIZE_RENEWABLES
+  PEAK_SHAVING
+}
+
+enum RecommendationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model OptimizationRun {
+  id                      String                       @id @default(cuid())
+  organizationId          String
+  facilityId              String
+  requestedById           String?
+  name                    String                       @default("Facility Optimization")
+  objective               OptimizationObjective        @default(BALANCED)
+  status                  JobStatus                    @default(QUEUED)
+  errorMessage            String?
+  inputs                  Json
+  assumptions             Json?
+  baselineCostUsd         Float?
+  optimizedCostUsd        Float?
+  estimatedSavingsUsd     Float?
+  estimatedSavingsPct     Float?
+  baselinePeakKw          Float?
+  optimizedPeakKw         Float?
+  peakReductionKw         Float?
+  renewableUtilizationPct Float?
+  schedule                Json?
+  startedAt               DateTime?
+  completedAt             DateTime?
+  createdAt               DateTime                     @default(now())
+  updatedAt               DateTime                     @updatedAt
+  organization            Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility                Facility                     @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  requestedBy             User?                        @relation("OptimizationRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  recommendations         OptimizationRecommendation[]
+
+  @@index([organizationId, facilityId, createdAt])
+}
+
+model OptimizationRecommendation {
+  id                  String               @id @default(cuid())
+  organizationId      String
+  optimizationRunId   String
+  category            String
+  title               String
+  rationale           String
+  estimatedSavingsUsd Float                @default(0)
+  peakImpactKw        Float                @default(0)
+  status              RecommendationStatus @default(PENDING)
+  reviewedById        String?
+  reviewedAt          DateTime?
+  reviewNote          String?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  organization        Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  optimizationRun     OptimizationRun      @relation(fields: [optimizationRunId], references: [id], onDelete: Cascade)
+  reviewedBy          User?                @relation("RecommendationReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, optimizationRunId])
+}
+
+enum AlertCategory {
+  HIGH_CONSUMPTION
+  UNUSUAL_DEMAND
+  EQUIPMENT_FAILURE
+  BATTERY_LOW_CHARGE
+  GENERATOR_PROBLEM
+  SENSOR_DISCONNECTION
+  FORECASTED_PEAK_DEMAND
+  OPTIMIZATION_RECOMMENDATION
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum EmailDeliveryStatus {
+  PENDING
+  SENT
+  SKIPPED
+  FAILED
+}
+
+model Alert {
+  id               String              @id @default(cuid())
+  organizationId   String
+  facilityId       String?
+  assetId          String?
+  category         AlertCategory
+  severity         AlertSeverity       @default(WARNING)
+  status           AlertStatus         @default(OPEN)
+  title            String
+  message          String
+  isRead           Boolean             @default(false)
+  readAt           DateTime?
+  metadata         Json?
+  emailRecipient   String?
+  emailStatus      EmailDeliveryStatus @default(PENDING)
+  emailError       String?
+  emailSentAt      DateTime?
+  createdById      String?
+  acknowledgedById String?
+  acknowledgedAt   DateTime?
+  resolvedById     String?
+  resolvedAt       DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility         Facility?           @relation(fields: [facilityId], references: [id], onDelete: SetNull)
+  asset            EnergyAsset?        @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  createdBy        User?               @relation("AlertCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  acknowledgedBy   User?               @relation("AlertAcknowledgedBy", fields: [acknowledgedById], references: [id], onDelete: SetNull)
+  resolvedBy       User?               @relation("AlertResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status, isRead, createdAt])
+  @@index([facilityId, createdAt])
+}
+
+enum ReportType {
+  ENERGY_CONSUMPTION
+  ENERGY_COST
+  FACILITY_COMPARISON
+  RENEWABLE_ENERGY
+  CARBON_EMISSIONS
+  FORECASTING
+  OPTIMIZATION
+}
+
+enum ReportFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+model Report {
+  id             String       @id @default(cuid())
+  organizationId String
+  facilityId     String?
+  requestedById  String?
+  title          String
+  reportType     ReportType
+  status         JobStatus    @default(QUEUED)
+  errorMessage   String?
+  startDate      DateTime
+  endDate        DateTime
+  summary        Json?
+  chartData      Json?
+  rows           Json?
+  csvContent     String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
+  requestedBy    User?        @relation("ReportRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+}
+
+model ReportSchedule {
+  id             String          @id @default(cuid())
+  organizationId String
+  facilityId     String?
+  createdById    String?
+  name           String
+  reportType     ReportType
+  frequency      ReportFrequency @default(WEEKLY)
+  recipientEmail String?
+  isActive       Boolean         @default(true)
+  lastRunAt      DateTime?
+  nextRunAt      DateTime
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility       Facility?       @relation(fields: [facilityId], references: [id], onDelete: SetNull)
+  createdBy      User?           @relation("ScheduleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, isActive])
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_ON_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model SupportTicket {
+  id             String           @id @default(cuid())
+  organizationId String
+  facilityId     String?
+  createdById    String
+  assignedToId   String?
+  subject        String
+  category       String           @default("OPERATIONAL")
+  priority       TicketPriority   @default(MEDIUM)
+  status         TicketStatus     @default(OPEN)
+  lastMessageAt  DateTime         @default(now())
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility       Facility?        @relation(fields: [facilityId], references: [id], onDelete: SetNull)
+  createdBy      User             @relation("TicketCreatedBy", fields: [createdById], references: [id], onDelete: Cascade)
+  assignedTo     User?            @relation("TicketAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  messages       SupportMessage[]
+
+  @@index([organizationId, status, lastMessageAt])
+}
+
+model SupportMessage {
+  id             String        @id @default(cuid())
+  organizationId String
+  ticketId       String
+  senderId       String
+  body           String
+  isInternalNote Boolean       @default(false)
+  createdAt      DateTime      @default(now())
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  ticket         SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  sender         User          @relation("MessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+  @@index([organizationId])
+}
+
+model AuditLog {
+  id             String        @id @default(cuid())
+  organizationId String?
+  userId         String?
+  action         String
+  resourceType   String
+  resourceId     String?
+  ipAddress      String?
+  userAgent      String?
+  metadata       Json?
+  createdAt      DateTime      @default(now())
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([userId, createdAt])
+}

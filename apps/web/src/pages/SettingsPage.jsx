@@ -1,0 +1,179 @@
+import { useEffect, useState } from 'react';
+import { Badge, Button, Card, ConfirmDialog, DataTable, Select, Tabs, TextInput } from '../components/ui/index.jsx';
+import { Icon } from '../components/Icon.jsx';
+import { apiRequest } from '../lib/api.js';
+
+const defaultSettings = { displayName: 'Workspace operator', timeZone: 'Asia/Beirut', density: 'comfortable', weeklyDigest: true, alertEmails: true, productUpdates: false };
+const settingsTabs = [{ value: 'profile', label: 'Profile' }, { value: 'preferences', label: 'Preferences' }, { value: 'notifications', label: 'Notifications' }, { value: 'organizations', label: 'Organizations & members' }];
+const timeZones = ['Asia/Beirut', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'UTC'];
+
+export function SettingsPage({ session, onSessionChanged, onNotify }) {
+  const [tab, setTab] = useState('profile');
+  const [settings, setSettings] = useState(() => {
+    try { return { ...defaultSettings, ...JSON.parse(localStorage.getItem('optipower-preferences') || '{}') }; }
+    catch { return { ...defaultSettings }; }
+  });
+  const [saved, setSaved] = useState(true);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  function update(name, value) {
+    setSaved(false);
+    setSettings((current) => ({ ...current, [name]: value }));
+  }
+
+  function save() {
+    localStorage.setItem('optipower-preferences', JSON.stringify(settings));
+    window.dispatchEvent(new CustomEvent('optipower-preferences-updated', { detail: settings }));
+    setSaved(true);
+    onNotify('Your workspace preferences were saved.');
+  }
+
+  function reset() {
+    const defaults = { ...defaultSettings };
+    setSettings(defaults);
+    localStorage.setItem('optipower-preferences', JSON.stringify(defaults));
+    window.dispatchEvent(new CustomEvent('optipower-preferences-updated', { detail: defaults }));
+    setSaved(true);
+    setConfirmReset(false);
+    onNotify('Preferences restored to their defaults.');
+  }
+
+  return <div className="settings-page">
+    <div className="settings-heading"><div><Badge tone="muted">WORKSPACE</Badge><h1>Settings</h1><p>Adjust how this workspace looks and how you receive updates.</p></div><Badge tone={saved ? 'green' : 'amber'} dot>{saved ? 'All changes saved' : 'Unsaved changes'}</Badge></div>
+    <Card className="settings-card"><Tabs tabs={settingsTabs} value={tab} onChange={setTab} label="Settings sections" />
+      <div className="settings-panels">
+        <div className="settings-panel" role="tabpanel" id="panel-profile" aria-labelledby="tab-profile" hidden={tab !== 'profile'}><section className="settings-section"><div className="settings-section-title"><div><h2>Profile details</h2><p>Choose how your name appears in this workspace.</p></div><span className="settings-section-icon"><Icon name="overview" size={17}/></span></div><div className="settings-fields"><TextInput label="Display name" value={settings.displayName} maxLength={70} onChange={(event) => update('displayName', event.target.value)} /><Select label="Time zone" value={settings.timeZone} onChange={(event) => update('timeZone', event.target.value)} options={timeZones.map((zone) => ({ value: zone, label: zone.replace('_', ' ') }))} /></div></section></div>
+        <div className="settings-panel" role="tabpanel" id="panel-preferences" aria-labelledby="tab-preferences" hidden={tab !== 'preferences'}><section className="settings-section"><div className="settings-section-title"><div><h2>Workspace preferences</h2><p>Set the layout density used throughout your workspace.</p></div><span className="settings-section-icon"><Icon name="settings" size={17}/></span></div><Select label="Interface density" value={settings.density} onChange={(event) => update('density', event.target.value)} options={[{ value: 'comfortable', label: 'Comfortable' }, { value: 'compact', label: 'Compact' }]} /><div className="preference-preview"><span className={`preference-preview-card density-${settings.density}`}><i/><i/><i/></span><span><strong>{settings.density === 'comfortable' ? 'Comfortable spacing' : 'Compact spacing'}</strong><small>Applies to workspace navigation and cards.</small></span></div></section></div>
+        <div className="settings-panel" role="tabpanel" id="panel-notifications" aria-labelledby="tab-notifications" hidden={tab !== 'notifications'}><section className="settings-section"><div className="settings-section-title"><div><h2>Notification preferences</h2><p>Saved in this browser preview. Email delivery will be configured with notifications.</p></div><span className="settings-section-icon"><Icon name="notifications" size={17}/></span></div><div className="toggle-list"><PreferenceToggle title="Operational alerts" description="Urgent energy and equipment alerts." checked={settings.alertEmails} onChange={(value) => update('alertEmails', value)} /><PreferenceToggle title="Weekly workspace summary" description="A weekly summary of activity and insights." checked={settings.weeklyDigest} onChange={(value) => update('weeklyDigest', value)} /><PreferenceToggle title="Product updates" description="News about new OptiPower features." checked={settings.productUpdates} onChange={(value) => update('productUpdates', value)} /></div></section></div>
+        <div className="settings-panel" role="tabpanel" id="panel-organizations" aria-labelledby="tab-organizations" hidden={tab !== 'organizations'}><OrganizationSettings session={session} onSessionChanged={onSessionChanged} onNotify={onNotify}/></div>
+      </div>
+      <div className="settings-actions"><Button variant="plain" onClick={() => setConfirmReset(true)}>Restore defaults</Button><Button variant="primary" onClick={save} disabled={saved}>Save changes</Button></div>
+    </Card>
+    <ConfirmDialog open={confirmReset} title="Restore default preferences?" description="Your profile and interface preferences will be replaced with the workspace defaults." confirmLabel="Restore defaults" onClose={() => setConfirmReset(false)} onConfirm={reset} />
+  </div>;
+}
+
+function OrganizationSettings({ session, onSessionChanged, onNotify }) {
+  const organization = session.organizations.find((item) => item.id === session.activeOrganizationId);
+  const isOwner = organization?.role === 'OWNER';
+  const [organizationName, setOrganizationName] = useState(organization?.name ?? '');
+  const [newOrganizationName, setNewOrganizationName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState('MANAGER');
+  const [members, setMembers] = useState([]);
+  const [invitations, setInvitations] = useState([]);
+  const [inviteLink, setInviteLink] = useState('');
+  const [memberToRemove, setMemberToRemove] = useState(null);
+  const [error, setError] = useState('');
+  const [loadingMembers, setLoadingMembers] = useState(false);
+  const [savingName, setSavingName] = useState(false);
+  const [creatingOrganization, setCreatingOrganization] = useState(false);
+
+  useEffect(() => {
+    setOrganizationName(organization?.name ?? '');
+    if (!organization || !isOwner) return undefined;
+    let canceled = false;
+    setLoadingMembers(true);
+    Promise.all([
+      apiRequest(`/organizations/${organization.id}/members`),
+      apiRequest(`/organizations/${organization.id}/invitations`),
+    ]).then(([memberResult, invitationResult]) => {
+      if (!canceled) { setMembers(memberResult.members); setInvitations(invitationResult.invitations); }
+    }).catch((cause) => { if (!canceled) setError(cause.message); })
+      .finally(() => { if (!canceled) setLoadingMembers(false); });
+    return () => { canceled = true; };
+  }, [organization?.id, organization?.name, isOwner]);
+
+  async function saveOrganizationName(event) {
+    event.preventDefault();
+    setSavingName(true);
+    setError('');
+    try {
+      await apiRequest(`/organizations/${organization.id}`, { method: 'PATCH', body: { name: organizationName } });
+      await onSessionChanged();
+      onNotify('Organization name updated.');
+    } catch (cause) { setError(cause.message); }
+    finally { setSavingName(false); }
+  }
+
+  async function createOrganization(event) {
+    event.preventDefault();
+    setCreatingOrganization(true);
+    setError('');
+    try {
+      await apiRequest('/organizations', { method: 'POST', body: { name: newOrganizationName } });
+      await onSessionChanged();
+      setNewOrganizationName('');
+      onNotify('Organization created and selected.');
+    } catch (cause) { setError(cause.message); }
+    finally { setCreatingOrganization(false); }
+  }
+
+  async function invite(event) {
+    event.preventDefault();
+    setError('');
+    try {
+      const result = await apiRequest(`/organizations/${organization.id}/invitations`, { method: 'POST', body: { email: inviteEmail, role: inviteRole } });
+      setInvitations((current) => [result.invitation, ...current]);
+      setInviteLink(result.acceptUrl);
+      setInviteEmail('');
+      onNotify('Invitation created. Share the link with the invited person.');
+    } catch (cause) { setError(cause.message); }
+  }
+
+  async function changeMemberRole(member, role) {
+    setError('');
+    try {
+      await apiRequest(`/organizations/${organization.id}/members/${member.user.id}`, { method: 'PATCH', body: { role } });
+      setMembers((current) => current.map((item) => item.id === member.id ? { ...item, role } : item));
+      onNotify(`Role updated for ${member.user.fullName}.`);
+    } catch (cause) { setError(cause.message); }
+  }
+
+  async function removeMember() {
+    if (!memberToRemove) return;
+    try {
+      await apiRequest(`/organizations/${organization.id}/members/${memberToRemove.user.id}`, { method: 'DELETE' });
+      setMembers((current) => current.filter((member) => member.id !== memberToRemove.id));
+      onNotify(`${memberToRemove.user.fullName} was removed from the organization.`);
+    } catch (cause) { setError(cause.message); }
+    finally { setMemberToRemove(null); }
+  }
+
+  async function copyInviteLink() {
+    try { await globalThis.navigator.clipboard.writeText(inviteLink); onNotify('Invitation link copied.'); }
+    catch { setError('Clipboard access is unavailable. Select and copy the invitation link.'); }
+  }
+
+  const memberColumns = [
+    { key: 'person', label: 'Member', render: (member) => <span className="member-person"><strong>{member.user.fullName}</strong><small>{member.user.email}</small></span> },
+    { key: 'role', label: 'Role', render: (member) => <Select aria-label={`Role for ${member.user.fullName}`} className="member-role-select" value={member.role} disabled={member.user.id === session.user.id} onChange={(event) => changeMemberRole(member, event.target.value)} options={['OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT'].map((role) => ({ value: role, label: role.charAt(0) + role.slice(1).toLowerCase() }))} /> },
+    { key: 'action', label: '', render: (member) => member.user.id === session.user.id ? <Badge>You</Badge> : <Button size="sm" variant="plain" onClick={() => setMemberToRemove(member)}>Remove</Button> },
+  ];
+  const invitationColumns = [
+    { key: 'email', label: 'Invited email' },
+    { key: 'role', label: 'Role', render: (invitation) => invitation.role.charAt(0) + invitation.role.slice(1).toLowerCase() },
+    { key: 'status', label: 'Status', render: (invitation) => <Badge tone={invitation.acceptedAt ? 'green' : invitation.revokedAt ? 'neutral' : 'amber'}>{invitation.acceptedAt ? 'Accepted' : invitation.revokedAt ? 'Revoked' : 'Pending'}</Badge> },
+  ];
+  const roleOptions = ['OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT'].map((role) => ({ value: role, label: role.charAt(0) + role.slice(1).toLowerCase() }));
+
+  return <section className="settings-section organization-settings">
+    <div className="settings-section-title"><div><h2>Organizations and members</h2><p>Manage your organizations and who can access them.</p></div><span className="settings-section-icon"><Icon name="facilities" size={17}/></span></div>
+    {error && <div className="form-error" role="alert">{error}</div>}
+    <div className="organization-current"><div><span className="field-label">ACTIVE ORGANIZATION</span><strong>{organization?.name ?? 'No active organization'}</strong></div><Badge>{organization?.role ?? 'No role'}</Badge></div>
+    {isOwner && <form className="organization-name-form" onSubmit={saveOrganizationName}><TextInput label="Organization name" minLength={2} maxLength={100} required value={organizationName} onChange={(event) => setOrganizationName(event.target.value)}/><Button type="submit" variant="secondary" disabled={savingName || organizationName === organization?.name}>{savingName ? 'Saving…' : 'Save name'}</Button></form>}
+    <form className="create-organization-form" onSubmit={createOrganization}><TextInput label="Create another organization" placeholder="Organization name" minLength={2} maxLength={100} required value={newOrganizationName} onChange={(event) => setNewOrganizationName(event.target.value)}/><Button type="submit" variant="primary" disabled={creatingOrganization}>{creatingOrganization ? 'Creating…' : 'Create organization'}</Button><p>Creating it switches your current session to the new organization.</p></form>
+    {isOwner && <>
+      <div className="members-section-heading"><div><h3>Members</h3><p>Manage access in this organization.</p></div><Badge>{members.length} members</Badge></div>
+      {loadingMembers ? <div className="members-loading"><span className="skeleton"/><span className="skeleton"/><span className="skeleton"/></div> : <DataTable columns={memberColumns} rows={members} emptyTitle="No members yet" emptyDescription="Invite a teammate to share this organization."/>}
+      <form className="invite-form" onSubmit={invite}><div><h3>Invite someone</h3><p>Create a secure link and send it to the person you’re inviting.</p></div><div className="invite-fields"><TextInput label="Work email" type="email" autoComplete="email" required value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)}/><Select label="Organization role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value)} options={roleOptions}/><Button type="submit" variant="primary">Create invitation</Button></div>{inviteLink && <div className="invite-link-field"><TextInput label="Invitation link" readOnly value={inviteLink}/><Button type="button" variant="secondary" onClick={copyInviteLink}>Copy link</Button></div>}</form>
+      <div className="members-section-heading"><div><h3>Invitations</h3><p>Invitations expire after seven days.</p></div></div>
+      <DataTable columns={invitationColumns} rows={invitations} emptyTitle="No invitations yet" emptyDescription="Invitations you create will appear here."/>
+    </>}
+    <ConfirmDialog open={Boolean(memberToRemove)} title="Remove this member?" description={memberToRemove ? `${memberToRemove.user.fullName} will lose access to ${organization?.name}.` : ''} confirmLabel="Remove member" onClose={() => setMemberToRemove(null)} onConfirm={removeMember}/>
+  </section>;
+}
+
+function PreferenceToggle({ title, description, checked, onChange }) {
+  return <label className="preference-toggle"><span><strong>{title}</strong><small>{description}</small></span><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} /><i aria-hidden="true" /></label>;
+}

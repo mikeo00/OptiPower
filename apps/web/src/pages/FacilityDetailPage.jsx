@@ -1,0 +1,205 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { Badge, Button, Card, DataTable } from '../components/ui/index.jsx';
+import { apiRequest } from '../lib/api.js';
+
+export function FacilityDetailPage() {
+  const { facilityId } = useParams();
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadFacility = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const result = await apiRequest(`/facilities/${facilityId}`);
+      setData(result);
+    } catch (cause) {
+      setError(cause.message || 'Unable to load facility dashboard.');
+    } finally {
+      setLoading(false);
+    }
+  }, [facilityId]);
+
+  useEffect(() => {
+    loadFacility();
+  }, [loadFacility]);
+
+  if (loading) {
+    return (
+      <div className="facilities-page">
+        <Card className="widget-card">
+          <div className="skeleton" style={{ height: 180, borderRadius: 8 }} />
+        </Card>
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="facilities-page">
+        <Card className="dashboard-error-card" role="alert">
+          <span>{error || 'Facility not found.'}</span>
+          <Link to="/facilities">
+            <Button size="sm" variant="secondary">Back to facilities</Button>
+          </Link>
+        </Card>
+      </div>
+    );
+  }
+
+  const { facility, dashboard } = data;
+  const { metrics, history, forecasts, assets, alerts, efficiencyIndicators } = dashboard;
+
+  const assetColumns = [
+    { key: 'name', label: 'Asset' },
+    { key: 'type', label: 'Type' },
+    { key: 'capacity', label: 'Capacity' },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (asset) => (
+        <Badge tone={asset.status === 'Online' || asset.status === 'Generating' ? 'green' : 'amber'}>
+          {asset.status}
+        </Badge>
+      ),
+    },
+    { key: 'output', label: 'Output', render: (asset) => `${asset.outputKw} kW` },
+  ];
+
+  return (
+    <div className="facilities-page">
+      <div className="dashboard-header">
+        <div>
+          <Link to="/facilities" className="text-link">← Back to facilities</Link>
+          <h1>{facility.name}</h1>
+          <p>{facility.address} · {facility.facilityType} · {facility.timeZone}</p>
+        </div>
+        <Badge tone="green">Grade {efficiencyIndicators.grade} ({efficiencyIndicators.score}/100)</Badge>
+      </div>
+
+      <div className="dashboard-grid">
+        <div className="widget-slot widget-slot-sm">
+          <Card className="widget-card">
+            <span className="widget-card-title">Current Consumption</span>
+            <div className="widget-kpi">
+              <div className="widget-kpi-value">{metrics.currentConsumptionKw} kW</div>
+              <span className="widget-kpi-sub">{metrics.dailyKwh.toLocaleString()} kWh/day</span>
+            </div>
+          </Card>
+        </div>
+        <div className="widget-slot widget-slot-sm">
+          <Card className="widget-card">
+            <span className="widget-card-title">Est. Monthly Cost</span>
+            <div className="widget-kpi">
+              <div className="widget-kpi-value">${metrics.monthlyCostUsd.toLocaleString()}</div>
+              <span className="widget-kpi-sub">{facility.energyTariff}</span>
+            </div>
+          </Card>
+        </div>
+        <div className="widget-slot widget-slot-sm">
+          <Card className="widget-card">
+            <span className="widget-card-title">Efficiency & EUI</span>
+            <div className="widget-kpi">
+              <div className="widget-kpi-value widget-kpi-value-accent">{efficiencyIndicators.score}/100</div>
+              <span className="widget-kpi-sub">{efficiencyIndicators.euiKwhPerSqm} kWh/m²·yr · PF {efficiencyIndicators.powerFactor}</span>
+            </div>
+          </Card>
+        </div>
+        <div className="widget-slot widget-slot-sm">
+          <Card className="widget-card">
+            <span className="widget-card-title">Active Alerts</span>
+            <div className="widget-kpi">
+              <div className="widget-kpi-value">{alerts.length}</div>
+              <span className="widget-kpi-sub">{efficiencyIndicators.renewableSharePct}% renewable share</span>
+            </div>
+          </Card>
+        </div>
+
+        <div className="widget-slot widget-slot-md">
+          <Card className="widget-card">
+            <span className="widget-card-title">14-Day Consumption History</span>
+            <div className="widget-chart-box">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={history}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="label" tick={{ fontSize: 12 }} />
+                  <YAxis tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Legend />
+                  <Area type="monotone" dataKey="consumptionKwh" name="Total (kWh)" stroke="#059669" fill="#a7f3d0" />
+                  <Area type="monotone" dataKey="solarKwh" name="Solar (kWh)" stroke="#0284c7" fill="#bae6fd" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+        </div>
+
+        <div className="widget-slot widget-slot-md">
+          <Card className="widget-card">
+            <span className="widget-card-title">7-Day Demand Forecast</span>
+            <div className="widget-chart-box">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={forecasts}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="label" tick={{ fontSize: 12 }} />
+                  <YAxis tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Legend />
+                  <Line type="monotone" dataKey="predictedKwh" name="Predicted (kWh)" stroke="#059669" strokeWidth={2} />
+                  <Line type="monotone" dataKey="upperBoundKwh" name="Upper Bound" stroke="#94a3b8" strokeDasharray="4 4" dot={false} />
+                  <Line type="monotone" dataKey="lowerBoundKwh" name="Lower Bound" stroke="#94a3b8" strokeDasharray="4 4" dot={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+        </div>
+
+        <div className="widget-slot widget-slot-md">
+          <Card className="widget-card">
+            <span className="widget-card-title">Energy Assets</span>
+            <DataTable columns={assetColumns} rows={assets} />
+          </Card>
+        </div>
+
+        <div className="widget-slot widget-slot-md">
+          <Card className="widget-card">
+            <span className="widget-card-title">Facility Profile & Alerts</span>
+            <div className="facility-meta-list" style={{ marginBottom: 12 }}>
+              <div><span>Building Area</span><strong>{Number(facility.buildingAreaSqm).toLocaleString()} m²</strong></div>
+              <div><span>Schedule</span><strong>{facility.operatingSchedule}</strong></div>
+              <div><span>Grid Connection</span><strong>{facility.gridConnection}</strong></div>
+              <div><span>Assigned Team</span><strong>{facility.assignments?.length ?? 0} members</strong></div>
+            </div>
+            {alerts.length === 0 ? (
+              <p className="widget-kpi-sub">No active alerts for this facility.</p>
+            ) : (
+              <div className="facility-alerts-list">
+                {alerts.map((alt) => (
+                  <div key={alt.id} className="facility-alert-item">
+                    <Badge tone={alt.severity === 'critical' ? 'amber' : 'neutral'}>{alt.severity}</Badge>
+                    <span>{alt.title}</span>
+                    <small>{alt.timestamp}</small>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

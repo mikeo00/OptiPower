@@ -1,0 +1,253 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { asyncHandler, httpError } from '../lib/http.js';
+import { prisma } from '../lib/prisma.js';
+import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+
+export const assetsRouter = Router();
+
+const ASSET_TYPES = [
+  'GRID_CONNECTION',
+  'SOLAR_PANELS',
+  'BATTERY_STORAGE',
+  'DIESEL_GENERATOR',
+  'ENERGY_METER',
+  'SMART_SENSOR',
+  'MAIN_DISTRIBUTION',
+];
+
+const ASSET_STATUSES = ['ONLINE', 'OFFLINE', 'WARNING', 'FAULT', 'STANDBY'];
+
+const assetBodySchema = z.object({
+  facilityId: z.string().min(1),
+  name: z.string().trim().min(2).max(120),
+  assetType: z.enum(ASSET_TYPES),
+  status: z.enum(ASSET_STATUSES).optional().default('ONLINE'),
+  capacityKw: z.coerce.number().nonnegative().max(1_000_000),
+  currentPowerKw: z.coerce.number().min(-1_000_000).max(1_000_000).optional().default(0),
+  batteryChargePct: z.coerce.number().min(0).max(100).nullable().optional(),
+  metadata: z.record(z.any()).nullable().optional(),
+});
+
+const diagramSchema = z.object({
+  nodes: z.array(
+    z.object({
+      id: z.string().min(1),
+      type: z.string().optional(),
+      position: z.object({ x: z.number(), y: z.number() }),
+      data: z.record(z.any()),
+    })
+  ),
+  edges: z.array(
+    z.object({
+      id: z.string().min(1),
+      source: z.string().min(1),
+      target: z.string().min(1),
+      type: z.string().optional(),
+      animated: z.boolean().optional(),
+      label: z.string().optional(),
+      data: z.record(z.any()).optional(),
+    })
+  ),
+});
+
+function buildAssetHistory(asset) {
+  if (asset.status === 'OFFLINE' || asset.status === 'FAULT') {
+    return Array.from({ length: 12 }, (_, idx) => ({
+      label: `${String(idx * 2).padStart(2, '0')}:00`,
+      powerKw: 0,
+      capacityKw: asset.capacityKw,
+    }));
+  }
+  const base = Math.abs(asset.currentPowerKw) || Math.round(asset.capacityKw * 0.45);
+  return Array.from({ length: 12 }, (_, idx) => {
+    const wave = 0.8 + 0.25 * Math.sin(idx * 0.65);
+    return {
+      label: `${String(idx * 2).padStart(2, '0')}:00`,
+      powerKw: Math.round(Math.min(asset.capacityKw, base * wave) * 10) / 10,
+      capacityKw: asset.capacityKw,
+    };
+  });
+}
+
+assetsRouter.use(requireAuth, requireOrganization);
+
+assetsRouter.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const { facilityId, type, status } = req.query;
+    const where = {
+      organizationId: req.tenant.organizationId,
+      ...(facilityId && facilityId !== 'all' ? { facilityId: String(facilityId) } : {}),
+      ...(type && ASSET_TYPES.includes(String(type)) ? { assetType: String(type) } : {}),
+      ...(status && ASSET_STATUSES.includes(String(status)) ? { status: String(status) } : {}),
+    };
+
+    const assets = await prisma.energyAsset.findMany({
+      where,
+      include: { facility: { select: { id: true, name: true } } },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    res.json({ success: true, data: { assets } });
+  })
+);
+
+assetsRouter.post(
+  '/',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
+  asyncHandler(async (req, res) => {
+    const parsed = assetBodySchema.safeParse(req.body);
+    if (!parsed.success) throw httpError(400, 'INVALID_ASSET', 'Provide valid energy asset details');
+
+    const facility = await prisma.facility.findFirst({
+      where: { id: parsed.data.facilityId, organizationId: req.tenant.organizationId },
+      select: { id: true },
+    });
+    if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found in this organization');
+
+    const asset = await prisma.energyAsset.create({
+      data: {
+        organizationId: req.tenant.organizationId,
+        ...parsed.data,
+        batteryChargePct:
+          parsed.data.assetType === 'BATTERY_STORAGE'
+            ? parsed.data.batteryChargePct ?? 75
+            : null,
+      },
+      include: { facility: { select: { id: true, name: true } } },
+    });
+
+    res.status(201).json({ success: true, data: { asset } });
+  })
+);
+
+assetsRouter.get(
+  '/diagrams/:facilityId',
+  asyncHandler(async (req, res) => {
+    const facility = await prisma.facility.findFirst({
+      where: { id: req.params.facilityId, organizationId: req.tenant.organizationId },
+      select: { id: true, name: true },
+    });
+    if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
+
+    const [diagram, assets] = await Promise.all([
+      prisma.energyDiagram.findUnique({ where: { facilityId: facility.id } }),
+      prisma.energyAsset.findMany({
+        where: { facilityId: facility.id, organizationId: req.tenant.organizationId },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        facility,
+        diagram: diagram ? { nodes: diagram.nodes, edges: diagram.edges, updatedAt: diagram.updatedAt } : null,
+        assets,
+      },
+    });
+  })
+);
+
+assetsRouter.put(
+  '/diagrams/:facilityId',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
+  asyncHandler(async (req, res) => {
+    const parsed = diagramSchema.safeParse(req.body);
+    if (!parsed.success) throw httpError(400, 'INVALID_DIAGRAM', 'Invalid energy diagram payload');
+
+    const facility = await prisma.facility.findFirst({
+      where: { id: req.params.facilityId, organizationId: req.tenant.organizationId },
+      select: { id: true },
+    });
+    if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
+
+    const saved = await prisma.energyDiagram.upsert({
+      where: { facilityId: facility.id },
+      update: { nodes: parsed.data.nodes, edges: parsed.data.edges },
+      create: {
+        organizationId: req.tenant.organizationId,
+        facilityId: facility.id,
+        nodes: parsed.data.nodes,
+        edges: parsed.data.edges,
+      },
+    });
+
+    res.json({
+      success: true,
+      data: {
+        diagram: { nodes: saved.nodes, edges: saved.edges, updatedAt: saved.updatedAt },
+      },
+    });
+  })
+);
+
+assetsRouter.get(
+  '/:assetId',
+  asyncHandler(async (req, res) => {
+    const asset = await prisma.energyAsset.findFirst({
+      where: { id: req.params.assetId, organizationId: req.tenant.organizationId },
+      include: { facility: { select: { id: true, name: true } } },
+    });
+    if (!asset) throw httpError(404, 'ASSET_NOT_FOUND', 'Energy asset not found');
+
+    res.json({
+      success: true,
+      data: {
+        asset,
+        history: buildAssetHistory(asset),
+      },
+    });
+  })
+);
+
+assetsRouter.patch(
+  '/:assetId',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
+  asyncHandler(async (req, res) => {
+    const parsed = assetBodySchema.partial().safeParse(req.body);
+    if (!parsed.success) throw httpError(400, 'INVALID_ASSET', 'Provide valid asset update fields');
+
+    const existing = await prisma.energyAsset.findFirst({
+      where: { id: req.params.assetId, organizationId: req.tenant.organizationId },
+      select: { id: true },
+    });
+    if (!existing) throw httpError(404, 'ASSET_NOT_FOUND', 'Energy asset not found');
+
+    if (parsed.data.facilityId) {
+      const targetFacility = await prisma.facility.findFirst({
+        where: { id: parsed.data.facilityId, organizationId: req.tenant.organizationId },
+        select: { id: true },
+      });
+      if (!targetFacility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Target facility not found');
+    }
+
+    const asset = await prisma.energyAsset.update({
+      where: { id: existing.id },
+      data: parsed.data,
+      include: { facility: { select: { id: true, name: true } } },
+    });
+
+    res.json({ success: true, data: { asset } });
+  })
+);
+
+assetsRouter.delete(
+  '/:assetId',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER'),
+  asyncHandler(async (req, res) => {
+    const existing = await prisma.energyAsset.findFirst({
+      where: { id: req.params.assetId, organizationId: req.tenant.organizationId },
+      select: { id: true },
+    });
+    if (!existing) throw httpError(404, 'ASSET_NOT_FOUND', 'Energy asset not found');
+
+    await prisma.energyAsset.delete({ where: { id: existing.id } });
+    res.json({ success: true, data: { deletedId: existing.id } });
+  })
+);
