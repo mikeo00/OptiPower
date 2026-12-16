@@ -51,25 +51,6 @@ const diagramSchema = z.object({
   ),
 });
 
-function buildAssetHistory(asset) {
-  if (asset.status === 'OFFLINE' || asset.status === 'FAULT') {
-    return Array.from({ length: 12 }, (_, idx) => ({
-      label: `${String(idx * 2).padStart(2, '0')}:00`,
-      powerKw: 0,
-      capacityKw: asset.capacityKw,
-    }));
-  }
-  const base = Math.abs(asset.currentPowerKw) || Math.round(asset.capacityKw * 0.45);
-  return Array.from({ length: 12 }, (_, idx) => {
-    const wave = 0.8 + 0.25 * Math.sin(idx * 0.65);
-    return {
-      label: `${String(idx * 2).padStart(2, '0')}:00`,
-      powerKw: Math.round(Math.min(asset.capacityKw, base * wave) * 10) / 10,
-      capacityKw: asset.capacityKw,
-    };
-  });
-}
-
 assetsRouter.use(requireAuth, requireOrganization);
 
 assetsRouter.get(
@@ -154,7 +135,7 @@ assetsRouter.get(
 assetsRouter.put(
   '/diagrams/:facilityId',
   requireCsrf,
-  requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
+  requireRole('OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN'),
   asyncHandler(async (req, res) => {
     const parsed = diagramSchema.safeParse(req.body);
     if (!parsed.success) throw httpError(400, 'INVALID_DIAGRAM', 'Invalid energy diagram payload');
@@ -164,6 +145,21 @@ assetsRouter.put(
       select: { id: true },
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
+
+    const facilityAssets = await prisma.energyAsset.findMany({
+      where: { facilityId: facility.id, organizationId: req.tenant.organizationId },
+      select: { id: true },
+    });
+    const assetIds = new Set(facilityAssets.map((asset) => asset.id));
+    const nodeIds = new Set(parsed.data.nodes.map((node) => node.id));
+    if (parsed.data.nodes.some((node) => (
+      !assetIds.has(node.id) && !(node.data?.diagramOnly === true && /^(diagram|node)-/.test(node.id))
+    ))) {
+      throw httpError(400, 'INVALID_DIAGRAM_ASSET', 'Diagram items must be facility inventory records or map-only components');
+    }
+    if (parsed.data.edges.some((edge) => !nodeIds.has(edge.source) || !nodeIds.has(edge.target))) {
+      throw httpError(400, 'INVALID_DIAGRAM_EDGE', 'Diagram connections must link items on this facility map');
+    }
 
     const saved = await prisma.energyDiagram.upsert({
       where: { facilityId: facility.id },
@@ -194,11 +190,22 @@ assetsRouter.get(
     });
     if (!asset) throw httpError(404, 'ASSET_NOT_FOUND', 'Energy asset not found');
 
+    const measurements = await prisma.energyMeasurement.findMany({
+      where: { organizationId: req.tenant.organizationId, assetId: asset.id, dataSource: { not: 'SIMULATED' } },
+      orderBy: { recordedAt: 'desc' },
+      take: 48,
+    });
+
     res.json({
       success: true,
       data: {
         asset,
-        history: buildAssetHistory(asset),
+        history: measurements.reverse().map((measurement) => ({
+          label: measurement.recordedAt.toISOString(),
+          powerKw: measurement.powerDemandKw,
+          capacityKw: asset.capacityKw,
+          consumptionKwh: measurement.consumptionKwh,
+        })),
       },
     });
   })

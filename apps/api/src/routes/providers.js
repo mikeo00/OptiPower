@@ -14,7 +14,7 @@ const reviewConnectionSchema = z.object({
 const createInvoiceSchema = z.object({
   facilityId: z.string().min(1),
   billingMonth: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM billing month format'),
-  kwhUsed: z.coerce.number().positive().max(100_000_000).optional(),
+  kwhUsed: z.coerce.number().positive().max(100_000_000),
   amountUsd: z.coerce.number().positive().max(100_000_000).optional(),
   note: z.string().trim().max(300).optional().default(''),
 });
@@ -72,6 +72,7 @@ providersRouter.get(
       throw httpError(403, 'NOT_A_PROVIDER', 'Switch to an Electricity Provider organization to view this dashboard');
     }
 
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000);
     const [tariffPlans, connectedFacilities, invoices] = await Promise.all([
       prisma.providerTariffPlan.findMany({
         where: { organizationId: org.id },
@@ -83,7 +84,7 @@ providersRouter.get(
         include: {
           organization: { select: { id: true, name: true, category: true } },
           providerTariffPlan: { select: { id: true, name: true, peakRate: true, shoulderRate: true, offPeakRate: true } },
-          measurements: { orderBy: { recordedAt: 'desc' }, take: 1 },
+          measurements: { where: { recordedAt: { gte: thirtyDaysAgo }, dataSource: { not: 'SIMULATED' } }, orderBy: { recordedAt: 'asc' }, take: 5000 },
         },
         orderBy: { name: 'asc' },
       }),
@@ -99,13 +100,13 @@ providersRouter.get(
     ]);
 
     const mapFacilityRow = (f) => {
-      const latest = f.measurements[0];
-      const currentLoadKw = latest
-        ? Number(latest.gridImportKw || latest.powerDemandKw || 0)
-        : Number(f.estimatedBaseLoadKw || Math.round((f.buildingAreaSqm / 2500) * 125));
+      const latest = f.measurements.at(-1);
+      const currentLoadKw = latest ? Number(latest.gridImportKw || latest.powerDemandKw || 0) : null;
       const rate = f.providerTariffPlan?.shoulderRate ?? 0.15;
-      const estimatedMonthlyKwh = Math.round(currentLoadKw * 18.5 * 30);
-      const estimatedMonthlyBillUsd = Math.round(estimatedMonthlyKwh * rate * 100) / 100;
+      const estimatedMonthlyKwh = f.measurements.length
+        ? Math.round(f.measurements.reduce((sum, measurement) => sum + Number(measurement.consumptionKwh || 0), 0))
+        : null;
+      const estimatedMonthlyBillUsd = estimatedMonthlyKwh == null ? null : Math.round(estimatedMonthlyKwh * rate * 100) / 100;
       return {
         id: f.id,
         name: f.name,
@@ -119,9 +120,10 @@ providersRouter.get(
         tariffPlanName: f.providerTariffPlan?.name ?? f.energyTariff,
         providerConnectionStatus: f.providerConnectionStatus,
         estimatedBaseLoadKw: f.estimatedBaseLoadKw,
-        currentLoadKw: Math.round(currentLoadKw * 100) / 100,
+        currentLoadKw: currentLoadKw == null ? null : Math.round(currentLoadKw * 100) / 100,
         estimatedMonthlyKwh,
         estimatedMonthlyBillUsd,
+        monthlyUsageBasis: estimatedMonthlyKwh == null ? 'NO_RECENT_METER_DATA' : 'LAST_30_DAYS_METER_DATA',
         lastMeasuredAt: latest?.recordedAt ?? null,
       };
     };
@@ -130,7 +132,8 @@ providersRouter.get(
     const pendingRequests = allMapped.filter((f) => f.providerConnectionStatus === 'PENDING');
     const customers = allMapped.filter((f) => f.providerConnectionStatus === 'APPROVED');
 
-    const totalGridLoadKw = Math.round(customers.reduce((s, c) => s + c.currentLoadKw, 0) * 100) / 100;
+    const measuredLoads = customers.map((c) => c.currentLoadKw).filter((value) => value != null);
+    const totalGridLoadKw = measuredLoads.length ? Math.round(measuredLoads.reduce((sum, value) => sum + value, 0) * 100) / 100 : null;
     const totalContractedCapacityKw = tariffPlans.reduce((s, p) => s + p.maxGridCapacityKw * (p._count?.facilities || 0), 0);
     const totalBilledUsd = Math.round(invoices.reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
     const totalPaidUsd = Math.round(invoices.filter((i) => i.status === 'PAID').reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
@@ -313,8 +316,7 @@ providersRouter.post(
       );
     }
 
-    const baseKw = facility.estimatedBaseLoadKw ?? Math.round((facility.buildingAreaSqm / 2500) * 125);
-    const kwhUsed = parsed.data.kwhUsed ?? Math.round(baseKw * 18.5 * 30);
+    const kwhUsed = parsed.data.kwhUsed;
     const rate = facility.providerTariffPlan?.shoulderRate ?? 0.15;
     const amountUsd = parsed.data.amountUsd ?? Math.round(kwhUsed * rate * 100) / 100;
 

@@ -77,7 +77,7 @@ export function FacilityDetailPage() {
         </Badge>
       ),
     },
-    { key: 'output', label: 'Output', render: (asset) => `${asset.outputKw} kW` },
+    { key: 'output', label: 'Latest recorded output', render: (asset) => asset.outputKw == null ? '—' : `${asset.outputKw} kW` },
   ];
 
   return (
@@ -88,24 +88,25 @@ export function FacilityDetailPage() {
           <h1>{facility.name}</h1>
           <p>{facility.address} · {facility.facilityType} · {facility.timeZone}</p>
         </div>
-        <Badge tone="green">Grade {efficiencyIndicators.grade} ({efficiencyIndicators.score}/100)</Badge>
+        <Badge tone="neutral">Efficiency rating unavailable</Badge>
       </div>
+      <Card className="dashboard-filters-card"><p className="widget-kpi-sub">Readings are manually submitted and not verified against a connected meter. Estimates are shown only where recorded data exists.</p></Card>
 
       <div className="dashboard-grid">
         <div className="widget-slot widget-slot-sm">
           <Card className="widget-card">
             <span className="widget-card-title">Current Consumption</span>
             <div className="widget-kpi">
-              <div className="widget-kpi-value">{metrics.currentConsumptionKw} kW</div>
-              <span className="widget-kpi-sub">{metrics.dailyKwh.toLocaleString()} kWh/day</span>
+              <div className="widget-kpi-value">{metrics.currentConsumptionKw == null ? '—' : `${metrics.currentConsumptionKw} kW`}</div>
+              <span className="widget-kpi-sub">{metrics.dailyKwh == null ? 'No reading today' : `${metrics.dailyKwh.toLocaleString()} kWh today`}</span>
             </div>
           </Card>
         </div>
         <div className="widget-slot widget-slot-sm">
           <Card className="widget-card">
-            <span className="widget-card-title">Est. Monthly Cost</span>
+            <span className="widget-card-title">Recorded 30-Day Cost Estimate</span>
             <div className="widget-kpi">
-              <div className="widget-kpi-value">${metrics.monthlyCostUsd.toLocaleString()}</div>
+              <div className="widget-kpi-value">{metrics.monthlyCostUsd == null ? '—' : `$${metrics.monthlyCostUsd.toLocaleString()}`}</div>
               <span className="widget-kpi-sub">{facility.energyTariff}</span>
             </div>
           </Card>
@@ -114,8 +115,8 @@ export function FacilityDetailPage() {
           <Card className="widget-card">
             <span className="widget-card-title">Efficiency & EUI</span>
             <div className="widget-kpi">
-              <div className="widget-kpi-value widget-kpi-value-accent">{efficiencyIndicators.score}/100</div>
-              <span className="widget-kpi-sub">{efficiencyIndicators.euiKwhPerSqm} kWh/m²·yr · PF {efficiencyIndicators.powerFactor}</span>
+              <div className="widget-kpi-value widget-kpi-value-accent">—</div>
+              <span className="widget-kpi-sub">Efficiency, EUI, and power factor need validated meter data.</span>
             </div>
           </Card>
         </div>
@@ -124,7 +125,7 @@ export function FacilityDetailPage() {
             <span className="widget-card-title">Active Alerts</span>
             <div className="widget-kpi">
               <div className="widget-kpi-value">{alerts.length}</div>
-              <span className="widget-kpi-sub">{efficiencyIndicators.renewableSharePct}% renewable share</span>
+              <span className="widget-kpi-sub">{efficiencyIndicators.renewableSharePct == null ? 'Renewable share unavailable' : `${efficiencyIndicators.renewableSharePct}% estimated from submitted readings`}</span>
             </div>
           </Card>
         </div>
@@ -132,7 +133,7 @@ export function FacilityDetailPage() {
         <div className="widget-slot widget-slot-md">
           <Card className="widget-card">
             <span className="widget-card-title">14-Day Consumption History</span>
-            <div className="widget-chart-box">
+            {history.length ? <div className="widget-chart-box">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={history}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -144,14 +145,14 @@ export function FacilityDetailPage() {
                   <Area type="monotone" dataKey="solarKwh" name="Solar (kWh)" stroke="#0284c7" fill="#bae6fd" />
                 </AreaChart>
               </ResponsiveContainer>
-            </div>
+            </div> : <p className="widget-kpi-sub">No recorded readings in the last 14 days.</p>}
           </Card>
         </div>
 
         <div className="widget-slot widget-slot-md">
           <Card className="widget-card">
             <span className="widget-card-title">7-Day Demand Forecast</span>
-            <div className="widget-chart-box">
+            {forecasts.length ? <div className="widget-chart-box">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={forecasts}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -164,7 +165,7 @@ export function FacilityDetailPage() {
                   <Line type="monotone" dataKey="lowerBoundKwh" name="Lower Bound" stroke="#94a3b8" strokeDasharray="4 4" dot={false} />
                 </LineChart>
               </ResponsiveContainer>
-            </div>
+            </div> : <p className="widget-kpi-sub">No data-backed forecast is available for this facility.</p>}
           </Card>
         </div>
 

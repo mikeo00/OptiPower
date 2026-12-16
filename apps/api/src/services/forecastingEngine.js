@@ -98,35 +98,6 @@ function computeErrors(actuals, predictions) {
   };
 }
 
-function runSimulatedProfile({ facility, granularity, horizonCount, startAfter }) {
-  const area = Math.max(500, Number(facility.buildingAreaSqm || 2500));
-  const baseKw = (area / 2500) * 125;
-  const hoursPerBucket = granularity === 'DAILY' ? 24 : 1;
-  const points = [];
-
-  for (let h = 1; h <= horizonCount; h += 1) {
-    const targetAt = stepDate(startAfter, h, granularity);
-    const factor = diurnalFactor(targetAt, granularity);
-    const predictedDemandKw = round2(baseKw * factor);
-    const predictedKwh = round2(predictedDemandKw * hoursPerBucket);
-    const spread = Math.min(0.28, 0.1 + h * 0.006);
-    points.push({
-      targetAt,
-      predictedKwh,
-      predictedDemandKw,
-      lowerBoundKwh: round2(Math.max(0, predictedKwh * (1 - spread))),
-      upperBoundKwh: round2(predictedKwh * (1 + spread)),
-    });
-  }
-
-  return {
-    origin: 'SIMULATED',
-    points,
-    residualStdKwh: null,
-    note: 'Generated from facility area and operating profile because historical telemetry is insufficient.',
-  };
-}
-
 function runSeasonalMovingAverage({ history, granularity, horizonCount, startAfter }) {
   const windowSize = granularity === 'DAILY' ? 7 : 24;
   const recent = history.slice(-windowSize);
@@ -237,13 +208,6 @@ export const FORECAST_ALGORITHMS = {
     minBuckets: 4,
     run: runExponentialSmoothing,
   },
-  SIMULATED_PROFILE: {
-    id: 'SIMULATED_PROFILE',
-    label: 'Facility Profile Simulation',
-    origin: 'SIMULATED',
-    minBuckets: 0,
-    run: runSimulatedProfile,
-  },
 };
 
 export async function executeForecastRun(forecastRunId, { app } = {}) {
@@ -265,6 +229,7 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
       where: {
         organizationId: run.organizationId,
         facilityId: run.facilityId,
+        dataSource: { not: 'SIMULATED' },
         recordedAt: { gte: since },
       },
       orderBy: { recordedAt: 'asc' },
@@ -272,9 +237,11 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
     });
 
     const history = aggregateMeasurements(measurements, run.granularity);
-    const requestedAlgo = FORECAST_ALGORITHMS[run.algorithm] ?? FORECAST_ALGORITHMS.SEASONAL_MOVING_AVG;
-    const useSimulated = history.length < requestedAlgo.minBuckets || requestedAlgo.id === 'SIMULATED_PROFILE';
-    const activeAlgo = useSimulated ? FORECAST_ALGORITHMS.SIMULATED_PROFILE : requestedAlgo;
+    const activeAlgo = FORECAST_ALGORITHMS[run.algorithm];
+    if (!activeAlgo) throw new Error('This forecast algorithm is retired. Run a new baseline or smoothing forecast.');
+    if (history.length < activeAlgo.minBuckets) {
+      throw new Error(`Insufficient measured history: ${activeAlgo.label} requires ${activeAlgo.minBuckets} completed ${run.granularity.toLowerCase()} buckets; found ${history.length}.`);
+    }
 
     const startAfter = history.length
       ? new Date(history[history.length - 1].timestamp)
@@ -292,7 +259,7 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
     let errorMetrics = { maeKwh: null, mapePct: null, rmseKwh: null };
     const backtestCount = history.length >= 6 ? Math.min(6, Math.floor(history.length / 3)) : 0;
     const backtestPoints = [];
-    if (backtestCount > 0 && activeAlgo.id !== 'SIMULATED_PROFILE') {
+    if (backtestCount > 0) {
       const train = history.slice(0, history.length - backtestCount);
       const holdout = history.slice(history.length - backtestCount);
       const backtest = activeAlgo.run({
@@ -349,8 +316,7 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
           assumptions: {
             tariffRateUsdPerKwh: tariffRate,
             historicalBucketsUsed: history.length,
-            fallbackApplied: useSimulated && requestedAlgo.id !== 'SIMULATED_PROFILE',
-            requestedAlgorithm: requestedAlgo.id,
+            requestedAlgorithm: activeAlgo.id,
             note: result.note,
             backtestComparison: backtestPoints,
           },

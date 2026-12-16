@@ -41,137 +41,70 @@ const assignmentSchema = z.object({
     .max(50),
 });
 
-function hashSeed(input) {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h);
-}
-
 function buildFacilityMetrics(facility, latestMeasurement = null, openAlertCount = null) {
-  const seed = hashSeed(facility.id);
-  const areaFactor = Math.max(0.5, facility.buildingAreaSqm / 2500);
   const zoneInfo = computeZoneLoad(facility.facilityType, facility.zones);
-  const baseLoadKw = facility.estimatedBaseLoadKw ?? zoneInfo.estimatedBaseLoadKw ?? Math.round((85 + (seed % 140)) * areaFactor);
-  const currentConsumptionKw = latestMeasurement ? Math.round(latestMeasurement.powerDemandKw) : Math.round(baseLoadKw);
-  const dailyKwh = Math.round(currentConsumptionKw * 18.5);
-  const tariffRate = facility.providerTariffPlan?.shoulderRate ?? 0.14;
-  const monthlyCostUsd = Math.round(dailyKwh * 30 * tariffRate * 100) / 100;
-  const renewablePct = latestMeasurement && latestMeasurement.powerDemandKw > 0
-    ? Math.min(100, Math.round((latestMeasurement.renewableKw / latestMeasurement.powerDemandKw) * 100))
-    : 22 + (seed % 42);
-  const efficiencyScore = Math.min(96, 68 + Math.round(renewablePct * 0.45));
-  const activeAlerts = openAlertCount != null ? openAlertCount : (seed % 4);
+  const demand = Number(latestMeasurement?.powerDemandKw);
+  const renewablePct = latestMeasurement && demand > 0
+    ? Math.round(Math.min(100, Number(latestMeasurement.renewableKw || 0) / demand * 100))
+    : null;
   return {
-    currentConsumptionKw,
-    dailyKwh,
-    monthlyCostUsd,
+    currentConsumptionKw: latestMeasurement ? Math.round(demand * 10) / 10 : null,
+    dailyKwh: null,
+    monthlyCostUsd: null,
     renewablePct,
-    efficiencyScore,
-    activeAlerts,
+    efficiencyScore: null,
+    activeAlerts: openAlertCount ?? 0,
     zoneBreakdown: zoneInfo.breakdown,
   };
 }
 
-function buildFacilityDashboard(facility) {
-  const seed = hashSeed(facility.id);
-  const metrics = buildFacilityMetrics(facility);
-
-  const history = Array.from({ length: 14 }, (_, idx) => {
-    const wave = 0.86 + 0.28 * Math.sin((idx + (seed % 5)) * 0.6);
-    const consumptionKwh = Math.round(metrics.dailyKwh * wave);
-    const solarKwh = Math.round(consumptionKwh * (metrics.renewablePct / 100));
-    const gridKwh = Math.max(0, consumptionKwh - solarKwh);
-    const predictedKwh = Math.round(consumptionKwh * (0.95 + ((idx + seed) % 5) * 0.025));
-    const costUsd = Math.round(gridKwh * 0.14 * 100) / 100;
-    return {
-      label: `Day ${idx + 1}`,
-      consumptionKwh,
-      solarKwh,
-      gridKwh,
-      predictedKwh,
-      costUsd,
-    };
+async function buildFacilityDashboard(facility) {
+  const since = new Date(Date.now() - 30 * 86400000);
+  const [measurements, forecast, assets, alerts] = await Promise.all([
+    prisma.energyMeasurement.findMany({ where: { organizationId: facility.organizationId, facilityId: facility.id, dataSource: { not: 'SIMULATED' }, recordedAt: { gte: since } }, orderBy: { recordedAt: 'asc' } }),
+    prisma.forecastRun.findFirst({ where: { organizationId: facility.organizationId, facilityId: facility.id, status: 'COMPLETED', origin: { not: 'SIMULATED' } }, orderBy: { createdAt: 'desc' }, include: { points: { where: { targetAt: { gte: new Date() } }, orderBy: { targetAt: 'asc' }, take: 7 } } }),
+    prisma.energyAsset.findMany({ where: { organizationId: facility.organizationId, facilityId: facility.id }, orderBy: { createdAt: 'asc' } }),
+    prisma.alert.findMany({ where: { organizationId: facility.organizationId, facilityId: facility.id, status: { not: 'RESOLVED' } }, orderBy: { createdAt: 'desc' }, take: 8 }),
+  ]);
+  const latest = measurements.at(-1) ?? null;
+  const daily = new Map();
+  for (const m of measurements) {
+    const day = m.recordedAt.toISOString().slice(0, 10);
+    const row = daily.get(day) ?? { label: day, consumptionKwh: 0, solarKwh: 0, gridKwh: 0, costUsd: 0 };
+    const kwh = Number(m.consumptionKwh || 0);
+    const demand = Number(m.powerDemandKw || 0);
+    const solar = demand > 0 ? Math.min(kwh, Number(m.renewableKw || 0) / demand * kwh) : 0;
+    const grid = demand > 0 ? Math.min(kwh, Number(m.gridImportKw || 0) / demand * kwh) : kwh;
+    const tariff = Number(facility.energyTariff.match(/\$?\s*(\d+(?:\.\d+)?)/)?.[1]) || 0.14;
+    row.consumptionKwh += kwh;
+    row.solarKwh += solar;
+    row.gridKwh += grid;
+    row.costUsd += kwh * tariff;
+    daily.set(day, row);
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const history = [...daily.values()].slice(-14).map((r) => Object.fromEntries(Object.entries(r).map(([key, value]) => [key, typeof value === 'number' ? Math.round(value * 100) / 100 : value])));
+  const metrics = buildFacilityMetrics(facility, latest, alerts.length);
+  metrics.dailyKwh = daily.get(today)?.consumptionKwh ?? null;
+  metrics.monthlyCostUsd = measurements.length ? Math.round([...daily.values()].reduce((sum, d) => sum + d.costUsd, 0) * 100) / 100 : null;
+  const assetMeasurements = measurements.filter((m) => m.assetId);
+  const assetsWithReadings = assets.map((asset) => {
+    const reading = assetMeasurements.findLast((m) => m.assetId === asset.id);
+    return { id: asset.id, name: asset.name, type: asset.assetType, capacity: `${asset.capacityKw} kW`, status: asset.status, outputKw: reading?.powerDemandKw ?? null };
   });
-
-  const forecasts = Array.from({ length: 7 }, (_, idx) => {
-    const base = Math.round(metrics.dailyKwh * (0.94 + ((idx + seed) % 4) * 0.03));
-    return {
-      label: `+${idx + 1}d`,
-      predictedKwh: base,
-      lowerBoundKwh: Math.round(base * 0.92),
-      upperBoundKwh: Math.round(base * 1.08),
-    };
-  });
-
-  const assets = [
-    {
-      id: `${facility.id}-grid`,
-      name: 'Main Grid Incomer',
-      type: 'Grid Connection',
-      capacity: facility.gridConnection,
-      status: 'Online',
-      outputKw: Math.round(metrics.currentConsumptionKw * (1 - metrics.renewablePct / 100)),
-    },
-    {
-      id: `${facility.id}-solar`,
-      name: 'Rooftop Solar Array',
-      type: 'Solar Panels',
-      capacity: `${Math.round(metrics.currentConsumptionKw * 0.65)} kWp`,
-      status: 'Generating',
-      outputKw: Math.round(metrics.currentConsumptionKw * (metrics.renewablePct / 100)),
-    },
-    {
-      id: `${facility.id}-battery`,
-      name: 'BESS Storage Unit',
-      type: 'Battery Storage',
-      capacity: `${Math.round(metrics.currentConsumptionKw * 1.5)} kWh`,
-      status: seed % 2 === 0 ? 'Charging' : 'Standby',
-      outputKw: seed % 2 === 0 ? 24 : 0,
-    },
-    {
-      id: `${facility.id}-meter`,
-      name: 'Primary Smart Meter',
-      type: 'Energy Meter',
-      capacity: '1-min Telemetry',
-      status: 'Online',
-      outputKw: metrics.currentConsumptionKw,
-    },
-  ];
-
-  const alerts =
-    metrics.activeAlerts === 0
-      ? []
-      : [
-          {
-            id: `${facility.id}-alt-1`,
-            severity: metrics.activeAlerts > 2 ? 'critical' : 'warning',
-            title: 'Peak tariff window approaching — consider battery discharge',
-            timestamp: '18m ago',
-          },
-          ...(metrics.activeAlerts > 1
-            ? [
-                {
-                  id: `${facility.id}-alt-2`,
-                  severity: 'info',
-                  title: 'Power factor steady at 0.96 across main busbar',
-                  timestamp: '1h ago',
-                },
-              ]
-            : []),
-        ];
-
   const efficiencyIndicators = {
-    score: metrics.efficiencyScore,
-    grade: metrics.efficiencyScore >= 85 ? 'A' : metrics.efficiencyScore >= 75 ? 'B' : 'C',
-    euiKwhPerSqm: Math.round((metrics.dailyKwh * 365) / Math.max(100, facility.buildingAreaSqm)),
-    powerFactor: 0.96,
+    score: null, grade: null,
+    euiKwhPerSqm: null,
+    powerFactor: null,
     renewableSharePct: metrics.renewablePct,
   };
-
-  return { metrics, history, forecasts, assets, alerts, efficiencyIndicators };
+  return {
+    metrics, history,
+    forecasts: (forecast?.points ?? []).map((point) => ({ label: point.targetAt.toISOString().slice(0, 10), predictedKwh: point.predictedKwh, lowerBoundKwh: point.lowerBoundKwh, upperBoundKwh: point.upperBoundKwh })),
+    assets: assetsWithReadings,
+    alerts: alerts.map((alert) => ({ id: alert.id, severity: alert.severity.toLowerCase(), title: alert.title, timestamp: alert.createdAt })),
+    efficiencyIndicators,
+  };
 }
 
 facilitiesRouter.use(requireAuth, requireOrganization);
@@ -235,6 +168,8 @@ facilitiesRouter.get(
       where,
       orderBy,
       include: {
+        measurements: { where: { dataSource: { not: 'SIMULATED' } }, orderBy: { recordedAt: 'desc' }, take: 1 },
+        _count: { select: { alerts: { where: { status: { not: 'RESOLVED' } } } } },
         assignments: {
           include: { user: { select: { id: true, fullName: true, email: true } } },
         },
@@ -246,7 +181,7 @@ facilitiesRouter.get(
       data: {
         facilities: facilities.map((facility) => ({
           ...facility,
-          metrics: buildFacilityMetrics(facility),
+          metrics: buildFacilityMetrics(facility, facility.measurements[0], facility._count.alerts),
         })),
       },
     });
@@ -323,14 +258,7 @@ facilitiesRouter.get(
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
-    const [latestMeasurement, openAlertCount] = await Promise.all([
-      prisma.energyMeasurement.findFirst({ where: { facilityId: facility.id }, orderBy: { recordedAt: 'desc' } }),
-      prisma.alert.count({ where: { facilityId: facility.id, status: { not: 'RESOLVED' } } }),
-    ]);
-    const dashboard = {
-      ...buildFacilityDashboard(facility),
-      metrics: buildFacilityMetrics(facility, latestMeasurement, openAlertCount),
-    };
+    const dashboard = await buildFacilityDashboard(facility);
     res.json({
       success: true,
       data: {

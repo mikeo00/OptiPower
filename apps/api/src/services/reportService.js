@@ -39,6 +39,7 @@ export async function executeReportJob(reportId, { app } = {}) {
     const measurements = await prisma.energyMeasurement.findMany({
       where: {
         organizationId: report.organizationId,
+        dataSource: { not: 'SIMULATED' },
         ...(report.facilityId ? { facilityId: report.facilityId } : {}),
         recordedAt: { gte: report.startDate, lte: report.endDate },
       },

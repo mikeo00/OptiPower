@@ -23,6 +23,7 @@ import {
   Skeleton,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 
 const ORIGIN_META = {
   MODEL: { label: 'Model prediction', tone: 'success' },
@@ -46,6 +47,7 @@ function formatBucketLabel(iso, granularity) {
 }
 
 export function ForecastingPage({ role, onNotify }) {
+  const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canRun = role === 'owner' || role === 'manager' || role === 'analyst';
 
   const [facilityId, setFacilityId] = useState('all');
@@ -57,6 +59,8 @@ export function ForecastingPage({ role, onNotify }) {
   const [submitting, setSubmitting] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => { if (sharedFacilityId) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
   const loadForecasts = useCallback(async () => {
     setError('');
@@ -195,17 +199,17 @@ export function ForecastingPage({ role, onNotify }) {
       <Card style={{ padding: 18 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
-            <Badge tone="success" dot>MILESTONE 7 · FORECASTING ENGINE</Badge>
+            <Badge tone="warning" dot>MEASURED HISTORY REQUIRED</Badge>
             <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Energy Consumption Forecasting</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
-              Asynchronous hourly and daily load forecasts with explicit model origin, confidence bounds, and accuracy tracking.
+              Baseline and smoothing forecasts trained on recorded meter readings. Synthetic profile forecasts are disabled.
             </p>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
             <Select
               label="Facility"
               value={facilityId}
-              onChange={(e) => setFacilityId(e.target.value)}
+              onChange={(e) => { setFacilityId(e.target.value); setSharedFacilityId(e.target.value); }}
               options={facilityOptions}
             />
             <Select
@@ -243,7 +247,7 @@ export function ForecastingPage({ role, onNotify }) {
           <EmptyState
             icon="forecasting"
             title="No forecasts generated yet"
-            description="Run an asynchronous forecast job for a facility to generate hourly or daily consumption predictions and cost estimates."
+            description="No data-backed forecast is available. New forecasts require enough non-simulated historical readings for the selected interval."
             action={canRun && data?.facilities?.length ? <Button variant="primary" onClick={runForecast}>Run first forecast</Button> : null}
           />
         </Card>

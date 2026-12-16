@@ -42,71 +42,25 @@ const overviewQuerySchema = z.object({
   source: z.enum(['all', 'grid', 'solar', 'battery', 'generator']).optional().default('all'),
 });
 
-function hashSeed(input) {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h);
+function bucketStart(date, period) {
+  const d = new Date(date);
+  if (period === 'hourly') d.setUTCMinutes(0, 0, 0);
+  else if (period === 'weekly') { d.setUTCHours(0, 0, 0, 0); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); }
+  else if (period === 'monthly') { d.setUTCHours(0, 0, 0, 0); d.setUTCDate(1); }
+  else d.setUTCHours(0, 0, 0, 0);
+  return d;
 }
 
-function buildLabels(period, dateRange) {
-  if (period === 'hourly') {
-    const count = dateRange === '24h' ? 24 : 12;
-    return Array.from({ length: count }, (_, i) => `${String(i).padStart(2, '0')}:00`);
-  }
-  if (period === 'weekly') {
-    const count = dateRange === '90d' ? 12 : 8;
-    return Array.from({ length: count }, (_, i) => `Wk ${i + 1}`);
-  }
-  if (period === 'monthly') {
-    return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  }
-  const count = dateRange === '24h' ? 1 : dateRange === '7d' ? 7 : dateRange === '30d' ? 14 : 30;
-  return Array.from({ length: count }, (_, i) => `Day ${i + 1}`);
+function formatBucket(date, period) {
+  if (period === 'hourly') return date.toISOString().slice(11, 16);
+  if (period === 'monthly') return date.toLocaleDateString('en', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+  if (period === 'weekly') return `Week of ${date.toISOString().slice(5, 10)}`;
+  return date.toISOString().slice(5, 10);
 }
 
-function generateSeries({ seed, period, dateRange, source, facilityCount }) {
-  const labels = buildLabels(period, dateRange);
-  const periodMultiplier = period === 'hourly' ? 1 : period === 'daily' ? 22 : period === 'weekly' ? 150 : 640;
-  const scale = Math.max(1, facilityCount) * periodMultiplier;
-
-  return labels.map((label, idx) => {
-    const wave = 0.85 + 0.3 * Math.sin((idx + (seed % 7)) * 0.65);
-    const solarWave = Math.max(0.15, 0.55 + 0.45 * Math.cos((idx - 2) * 0.5));
-    const gridKwh = Math.round(scale * 0.54 * wave);
-    const solarKwh = Math.round(scale * 0.28 * solarWave);
-    const batteryKwh = Math.round(scale * 0.11 * (0.9 + (idx % 3) * 0.08));
-    const generatorKwh = Math.round(scale * 0.07 * (idx % 4 === 0 ? 1.2 : 0.7));
-
-    const filteredTotal =
-      source === 'grid'
-        ? gridKwh
-        : source === 'solar'
-          ? solarKwh
-          : source === 'battery'
-            ? batteryKwh
-            : source === 'generator'
-              ? generatorKwh
-              : gridKwh + solarKwh + batteryKwh + generatorKwh;
-
-    const predictedKwh = Math.round(filteredTotal * (0.96 + ((idx + seed) % 5) * 0.02));
-    const costUsd = Math.round(
-      (source === 'solar' || source === 'battery' ? filteredTotal * 0.03 : filteredTotal * 0.14) * 100
-    ) / 100;
-
-    return {
-      label,
-      totalKwh: filteredTotal,
-      gridKwh: source === 'all' || source === 'grid' ? gridKwh : 0,
-      solarKwh: source === 'all' || source === 'solar' ? solarKwh : 0,
-      batteryKwh: source === 'all' || source === 'battery' ? batteryKwh : 0,
-      generatorKwh: source === 'all' || source === 'generator' ? generatorKwh : 0,
-      predictedKwh,
-      costUsd,
-    };
-  });
+function tariffRate(tariff) {
+  const match = String(tariff ?? '').match(/\$?\s*(\d+(?:\.\d+)?)/);
+  return match ? Number(match[1]) : null;
 }
 
 dashboardRouter.get(
@@ -128,75 +82,71 @@ dashboardRouter.get(
       throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found in this organization');
     }
 
-    const activeFacilities = facilityId === 'all' ? facilities : facilities.filter((f) => f.id === facilityId);
-    const seed = hashSeed(`${req.tenant.organizationId}:${facilityId}:${dateRange}:${period}:${source}`);
-    const series = generateSeries({
-      seed,
-      period,
-      dateRange,
-      source,
-      facilityCount: activeFacilities.length || 1,
+    const now = new Date();
+    const rangeMs = { '24h': 86400000, '7d': 7 * 86400000, '30d': 30 * 86400000, '90d': 90 * 86400000 }[dateRange];
+    const since = new Date(now.getTime() - rangeMs);
+    const measurements = await prisma.energyMeasurement.findMany({
+      where: { organizationId: req.tenant.organizationId, dataSource: { not: 'SIMULATED' }, ...(facilityId !== 'all' ? { facilityId } : {}), recordedAt: { gte: since, lte: now } },
+      include: { facility: { select: { id: true, name: true, energyTariff: true } } },
+      orderBy: { recordedAt: 'asc' },
+      take: 10000,
     });
-
-    const totalConsumptionKwh = series.reduce((sum, pt) => sum + pt.totalKwh, 0);
-    const totalGridKwh = series.reduce((sum, pt) => sum + pt.gridKwh, 0);
-    const totalSolarKwh = series.reduce((sum, pt) => sum + pt.solarKwh, 0);
-    const totalBatteryKwh = series.reduce((sum, pt) => sum + pt.batteryKwh, 0);
-    const energyCostUsd = Math.round(series.reduce((sum, pt) => sum + pt.costUsd, 0) * 100) / 100;
-    const predictedConsumptionKwh = series.reduce((sum, pt) => sum + pt.predictedKwh, 0);
-
-    const renewableKwh = totalSolarKwh + totalBatteryKwh;
-    const renewableSharePct = totalConsumptionKwh > 0 ? Math.round((renewableKwh / totalConsumptionKwh) * 1000) / 10 : 0;
-    const gridDependencyPct = totalConsumptionKwh > 0 ? Math.round((totalGridKwh / totalConsumptionKwh) * 1000) / 10 : 0;
-    const currentDemandKw = Math.round((series[series.length - 1]?.totalKwh ?? 120) / (period === 'hourly' ? 1 : 18));
-    const batteryChargePct = 62 + (seed % 31);
+    const simulatedExcludedCount = await prisma.energyMeasurement.count({
+      where: { organizationId: req.tenant.organizationId, dataSource: 'SIMULATED', ...(facilityId !== 'all' ? { facilityId } : {}), recordedAt: { gte: since, lte: now } },
+    });
+    const buckets = new Map();
+    let pricedMeasurementCount = 0;
+    let unpricedMeasurementCount = 0;
+    for (const m of measurements) {
+      const start = bucketStart(m.recordedAt, period);
+      const key = start.toISOString();
+      const row = buckets.get(key) ?? { start, totalKwh: 0, gridKwh: 0, solarKwh: 0, costUsd: 0, demandKw: 0, count: 0 };
+      const kwh = Number(m.consumptionKwh || 0);
+      const power = Number(m.powerDemandKw || 0);
+      const renewableKwh = power > 0 ? Math.min(kwh, Number(m.renewableKw || 0) / power * kwh) : 0;
+      const gridKwh = power > 0 ? Math.min(kwh, Number(m.gridImportKw || 0) / power * kwh) : kwh;
+      const measuredSourceKwh = source === 'grid' ? gridKwh : source === 'solar' ? renewableKwh : source === 'battery' || source === 'generator' ? 0 : kwh;
+      row.totalKwh += measuredSourceKwh;
+      row.gridKwh += source === 'all' || source === 'grid' ? gridKwh : 0;
+      row.solarKwh += source === 'all' || source === 'solar' ? renewableKwh : 0;
+      const rate = tariffRate(m.facility?.energyTariff);
+      if (rate != null) { row.costUsd += kwh * rate; pricedMeasurementCount += 1; }
+      else unpricedMeasurementCount += 1;
+      row.demandKw = Math.max(row.demandKw, Number(m.powerDemandKw || 0));
+      row.count += 1;
+      buckets.set(key, row);
+    }
+    const series = [...buckets.values()].sort((a, b) => a.start - b.start).map((r) => ({
+      label: formatBucket(r.start, period), totalKwh: Math.round(r.totalKwh * 100) / 100,
+      gridKwh: Math.round(r.gridKwh * 100) / 100, solarKwh: Math.round(r.solarKwh * 100) / 100,
+      batteryKwh: 0, generatorKwh: 0, predictedKwh: null, costUsd: unpricedMeasurementCount ? null : Math.round(r.costUsd * 100) / 100,
+    }));
+    const totalConsumptionKwh = series.reduce((sum, p) => sum + p.totalKwh, 0);
+    const totalGridKwh = series.reduce((sum, p) => sum + p.gridKwh, 0);
+    const totalSolarKwh = series.reduce((sum, p) => sum + p.solarKwh, 0);
+    const energyCostUsd = pricedMeasurementCount && !unpricedMeasurementCount
+      ? Math.round(series.reduce((sum, p) => sum + p.costUsd, 0) * 100) / 100
+      : null;
+    const renewableSharePct = totalConsumptionKwh ? Math.round(totalSolarKwh / totalConsumptionKwh * 1000) / 10 : 0;
+    const gridDependencyPct = totalConsumptionKwh ? Math.round(totalGridKwh / totalConsumptionKwh * 1000) / 10 : 0;
+    const currentDemandKw = measurements.length ? Number(measurements.at(-1).powerDemandKw) : null;
+    const peakDemandKw = measurements.length ? Math.max(...measurements.map((m) => Number(m.powerDemandKw || 0))) : null;
     const carbonEmissionsKg = Math.round(totalGridKwh * 0.41);
-    const efficiencyScore = Math.min(96, 74 + Math.round(renewableSharePct * 0.35));
-    const criticalCount = seed % 2;
-    const warningCount = 1 + (seed % 3);
-
-    const facilityComparison = facilities.map((facility, idx) => {
-      const fSeed = hashSeed(facility.id);
-      const base = 1800 + (fSeed % 2400) + idx * 320;
-      const renPct = 24 + (fSeed % 38);
-      return {
-        facilityId: facility.id,
-        facilityName: facility.name,
-        consumptionKwh: base,
-        costUsd: Math.round(base * 0.13 * 100) / 100,
-        renewablePct: renPct,
-        efficiencyScore: Math.min(95, 70 + Math.round(renPct * 0.4)),
-      };
+    const alerts = await prisma.alert.findMany({
+      where: { organizationId: req.tenant.organizationId, status: { not: 'RESOLVED' }, ...(facilityId !== 'all' ? { facilityId } : {}) },
+      include: { facility: { select: { name: true } } }, orderBy: { createdAt: 'desc' }, take: 5,
     });
-
-    const primaryFacilityName = activeFacilities[0]?.name ?? 'Main Facility';
-    const alerts = [
-      ...(criticalCount > 0
-        ? [
-            {
-              id: 'alt-peak-demand',
-              severity: 'critical',
-              title: 'Peak demand threshold exceeded (92% of contracted capacity)',
-              facilityName: primaryFacilityName,
-              timestamp: '12m ago',
-            },
-          ]
-        : []),
-      {
-        id: 'alt-battery-reserve',
-        severity: 'warning',
-        title: 'Battery storage reserve scheduled for peak-shaving dispatch',
-        facilityName: primaryFacilityName,
-        timestamp: '48m ago',
-      },
-      {
-        id: 'alt-solar-yield',
-        severity: 'info',
-        title: 'Solar array output tracking 6.4% above 7-day baseline',
-        facilityName: primaryFacilityName,
-        timestamp: '2h ago',
-      },
-    ];
+    const facilityTotals = new Map();
+    for (const m of measurements) {
+      const entry = facilityTotals.get(m.facilityId) ?? { facilityId: m.facilityId, facilityName: m.facility.name, consumptionKwh: 0, costUsd: 0, solarKwh: 0 };
+      entry.consumptionKwh += Number(m.consumptionKwh || 0);
+      const power = Number(m.powerDemandKw || 0);
+      entry.solarKwh += power > 0 ? Math.min(Number(m.consumptionKwh || 0), Number(m.renewableKw || 0) / power * Number(m.consumptionKwh || 0)) : 0;
+      const rate = tariffRate(m.facility?.energyTariff);
+      if (rate != null) entry.costUsd += Number(m.consumptionKwh || 0) * rate;
+      facilityTotals.set(m.facilityId, entry);
+    }
+    const facilityComparison = [...facilityTotals.values()].map((f) => ({ ...f, renewablePct: f.consumptionKwh ? Math.round(f.solarKwh / f.consumptionKwh * 1000) / 10 : 0 }));
 
     res.json({
       success: true,
@@ -205,32 +155,35 @@ dashboardRouter.get(
         facilities,
         kpis: {
           totalConsumptionKwh,
-          consumptionDeltaPct: -4.2,
+          consumptionDeltaPct: null,
           currentDemandKw,
-          peakDemandKw: Math.round(currentDemandKw * 1.24),
+          peakDemandKw,
           energyCostUsd,
-          costDeltaPct: -3.1,
+          energyCostAvailable: Boolean(pricedMeasurementCount && !unpricedMeasurementCount),
+          costDeltaPct: null,
           renewableSharePct,
           solarKwh: totalSolarKwh,
           gridDependencyPct,
           gridKwh: totalGridKwh,
-          batteryChargePct,
-          batteryStatus: batteryChargePct > 75 ? 'Charging' : 'Discharging',
+          batteryChargePct: null,
+          batteryStatus: 'No telemetry',
           carbonEmissionsKg,
-          carbonDeltaPct: -5.8,
-          activeAlerts: criticalCount + warningCount,
-          criticalAlerts: criticalCount,
-          warningAlerts: warningCount,
-          efficiencyScore,
-          efficiencyGrade: efficiencyScore >= 85 ? 'A' : efficiencyScore >= 75 ? 'B' : 'C',
-          predictedConsumptionKwh,
-          forecastConfidencePct: 92,
+          carbonDeltaPct: null,
+          activeAlerts: alerts.length,
+          criticalAlerts: alerts.filter((a) => a.severity === 'CRITICAL').length,
+          warningAlerts: alerts.filter((a) => a.severity === 'WARNING').length,
+          efficiencyScore: null,
+          efficiencyGrade: null,
+          predictedConsumptionKwh: null,
+          forecastConfidencePct: null,
         },
         series: {
           consumption: series,
           facilityComparison,
         },
-        alerts,
+        alerts: alerts.map((a) => ({ id: a.id, severity: a.severity.toLowerCase(), title: a.title, facilityName: a.facility?.name ?? 'Workspace', timestamp: a.createdAt })),
+        dataAvailable: measurements.length > 0,
+        simulatedExcludedCount,
       },
     });
   })

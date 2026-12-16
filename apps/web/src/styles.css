@@ -273,3 +273,51 @@
   .pub-hero-title{font-size:34px;letter-spacing:-1.2px}
   .pub-feature-grid,.pub-stats-grid,.pub-footer-grid{grid-template-columns:1fr}
 }
+
+/* Expandable desktop navigation and full-workspace energy map */
+.desktop-nav-toggle{display:inline-grid;flex:0 0 auto}
+.sidebar-inner{position:relative}
+.sidebar-close-button{position:absolute;right:8px;top:18px}
+.desktop-nav-closed .app-main{margin-left:0}
+.diagram-workspace{position:relative;display:flex;min-height:0;height:calc(100% - 1px);gap:0}
+.diagram-canvas-card{padding:0;min-height:0;flex:1;border-radius:0;border:0;overflow:hidden}
+.diagram-map-toolbar{min-height:54px;padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);background:#fff}
+.diagram-map-toolbar>div:first-child{display:grid;gap:3px}.diagram-map-toolbar strong{font-size:13px;color:#314135}.diagram-map-toolbar span{font-size:10px;color:var(--muted)}
+.diagram-map-actions{display:flex;gap:7px;align-items:center}
+.diagram-flow-wrap{flex:1;min-height:0;border:0;border-radius:0}
+.diagram-palette,.diagram-inspector{display:none;position:absolute;right:12px;width:min(330px,calc(100vw - 24px));z-index:5;box-shadow:0 12px 36px #1b332522;background:#fff}
+.diagram-tools-open .diagram-palette{display:flex;top:64px;max-height:calc(100% - 300px);overflow:auto}
+.diagram-tools-open .diagram-inspector{display:flex;bottom:12px;max-height:250px;overflow:auto}
+.diagram-workspace:not(.diagram-tools-open) .diagram-palette,.diagram-workspace:not(.diagram-tools-open) .diagram-inspector{display:none}
+.diagram-palette-actions{margin-top:14px}
+.diagram-flow-wrap .react-flow{width:100%;height:100%}
+.facilities-page:has(.diagram-workspace){position:fixed;z-index:7;inset:70px 0 0 252px;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:12px;background:#f7f9f6}
+.facilities-page:has(.diagram-workspace)>.dashboard-header{flex:0 0 auto;margin:0;min-height:68px}
+.facilities-page:has(.diagram-workspace)>.dashboard-header h1{font-size:22px;margin:5px 0}
+.facilities-page:has(.diagram-workspace)>:not(.dashboard-header):not(.diagram-workspace){flex:0 0 auto}
+.facilities-page:has(.diagram-workspace)>.diagram-workspace{flex:1;min-height:300px}
+.desktop-nav-closed .facilities-page:has(.diagram-workspace){left:0}
+@media(max-width:860px){.desktop-nav-toggle{display:none}.facilities-page:has(.diagram-workspace){inset:64px 0 0 0}.diagram-workspace{min-height:55vh}.diagram-map-toolbar{align-items:flex-start;flex-wrap:wrap}.diagram-tools-open .diagram-palette{max-height:calc(100% - 270px)}}
+
+/* Assets diagram is an immersive, viewport-filling workspace. */
+.facilities-page:has(.diagram-workspace){position:fixed;z-index:30;inset:0;overflow:hidden;display:block;padding:0;background:#f7f9f6}
+.facilities-page:has(.diagram-workspace)>.dashboard-header,
+.facilities-page:has(.diagram-workspace)>.dashboard-header+.card{display:none}
+.facilities-page:has(.diagram-workspace)>.diagram-workspace{position:absolute;inset:0;width:100vw;height:100dvh;min-height:0}
+.diagram-canvas-card{position:absolute;inset:0;display:block;width:100%;height:100%;min-height:0;border:0;border-radius:0;padding:0}
+.diagram-map-toolbar{position:absolute;z-index:6;top:12px;left:12px;right:372px;width:auto;min-height:54px;border:1px solid #e1e8df;border-radius:10px;box-shadow:0 6px 24px #1b33251a;background:#ffffffed;backdrop-filter:blur(8px)}
+.diagram-toolbar-left{display:flex;align-items:center;gap:12px}.diagram-toolbar-left .field{margin:0;min-width:180px}.diagram-toolbar-left .field-label{display:none}.diagram-toolbar-left .select-wrap{height:32px}
+.diagram-flow-wrap{position:absolute;inset:0;min-height:0;width:100%;height:100%;border:0;border-radius:0}
+.diagram-flow-wrap .react-flow{position:absolute;inset:0;width:100%;height:100%}
+.diagram-tools-open .diagram-palette{display:flex;position:absolute;z-index:7;top:12px;right:12px;bottom:246px;width:340px;max-height:none;overflow:auto;border:1px solid #e1e8df;border-radius:12px;background:#fffffff5;backdrop-filter:blur(10px)}
+.diagram-tools-open .diagram-inspector{display:flex;position:absolute;z-index:7;right:12px;bottom:12px;width:340px;height:220px;max-height:220px;overflow:auto;border:1px solid #e1e8df;border-radius:12px;background:#fffffff5;backdrop-filter:blur(10px)}
+.diagram-workspace:not(.diagram-tools-open) .diagram-palette,.diagram-workspace:not(.diagram-tools-open) .diagram-inspector{display:none}
+.diagram-drawer-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.diagram-drawer-divider{height:1px;background:#e7ece5;margin:8px 0}
+@media(max-width:860px){.diagram-map-toolbar{left:8px;right:8px;top:8px;flex-wrap:wrap}.diagram-toolbar-left{width:100%;justify-content:space-between}.diagram-map-actions{width:100%;justify-content:flex-end}.diagram-tools-open .diagram-palette{top:108px;right:8px;bottom:226px;width:min(340px,calc(100vw - 16px))}.diagram-tools-open .diagram-inspector{right:8px;bottom:8px;width:min(340px,calc(100vw - 16px));height:210px;max-height:210px}}
+.facilities-page:has(.diagram-workspace)>.assets-tabs-card{display:none}
+.assets-nav-open .desktop-sidebar{display:block!important;z-index:40}
+.diagram-palette-item{cursor:grab;user-select:none;-webkit-user-drag:element}
+.diagram-palette-item:active{cursor:grabbing}
+.flow-node{cursor:grab}.flow-node:active{cursor:grabbing}
+body.assets-navigation-open .sidebar.desktop-sidebar{display:block!important;z-index:60!important}
+.diagram-map-toolbar .diagram-toolbar-left{display:flex;align-items:center;gap:12px}.diagram-flow-wrap{z-index:0}

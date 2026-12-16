@@ -24,6 +24,7 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 
 const OBJECTIVE_OPTIONS = [
   { value: 'BALANCED', label: 'Balanced (Cost + Peak + Renewables)' },
@@ -58,6 +59,7 @@ const DEFAULT_CONFIG = {
 };
 
 export function OptimizationPage({ role, onNotify }) {
+  const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canManage = role === 'owner' || role === 'manager';
 
   const [facilityId, setFacilityId] = useState('all');
@@ -70,6 +72,8 @@ export function OptimizationPage({ role, onNotify }) {
   const [configOpen, setConfigOpen] = useState(false);
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [error, setError] = useState('');
+
+  useEffect(() => { if (sharedFacilityId) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
   const loadOptimization = useCallback(async () => {
     setError('');
@@ -193,17 +197,17 @@ export function OptimizationPage({ role, onNotify }) {
       <Card style={{ padding: 18 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
-            <Badge tone="success" dot>MILESTONE 8 · ENERGY OPTIMIZATION ENGINE</Badge>
-            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Energy Dispatch & Cost Optimization</h1>
+            <Badge tone="warning" dot>ADVISORY SCENARIO ESTIMATES</Badge>
+            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Dispatch Scenario Analysis</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
-              Advisory 24-hour battery, solar, generator, and tariff optimization with explicit constraints and human-approved recommendations.
+              Compares a rule-based 24-hour dispatch scenario with the measured baseline. Results are estimates and never control equipment.
             </p>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
             <Select
               label="Facility"
               value={facilityId}
-              onChange={(e) => setFacilityId(e.target.value)}
+              onChange={(e) => { setFacilityId(e.target.value); setSharedFacilityId(e.target.value); }}
               options={facilityOptions}
             />
             {runOptions.length > 0 && (
@@ -239,7 +243,7 @@ export function OptimizationPage({ role, onNotify }) {
           <EmptyState
             icon="optimization"
             title="No optimization scenarios yet"
-            description="Configure your utility tariffs and operational constraints, then run an asynchronous optimization job to generate a dispatch schedule."
+            description="No eligible scenario is available. A run requires at least 12 non-simulated readings from the last 7 days or a data-backed hourly forecast."
             action={canManage && data?.facilities?.length ? <Button variant="primary" onClick={() => setConfigOpen(true)}>Configure & run optimization</Button> : null}
           />
         </Card>
@@ -251,13 +255,14 @@ export function OptimizationPage({ role, onNotify }) {
               <Badge tone="neutral">{activeRun.objective}</Badge>
               <strong>{activeRun.facility?.name}</strong>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                Demand source: {activeRun.assumptions?.demandSource ?? 'FACILITY_PROFILE'} · Solar: {activeRun.assumptions?.solarCapacityKw ?? 0} kW · Battery: {activeRun.assumptions?.batteryPowerKw ?? 0} kW
+                Demand: {activeRun.assumptions?.demandSource === 'LATEST_FORECAST' ? 'saved hourly forecast' : 'measured hourly pattern'} · Configured solar limit: {activeRun.assumptions?.solarCapacityKw ?? 0} kW · Modeled battery: {activeRun.assumptions?.batteryEnergyKwh ? `${activeRun.assumptions.batteryPowerKw} kW / ${activeRun.assumptions.batteryEnergyKwh} kWh` : 'none (battery energy capacity and charge must be entered in Assets)'}
               </span>
             </div>
             <span style={{ fontSize: 12, color: 'var(--muted)' }}>
               {activeRun.assumptions?.safetyNotice ?? 'Advisory schedule only — equipment is never controlled automatically.'}
             </span>
           </Card>
+          {activeRun.status === 'FAILED' && activeRun.errorMessage && <Card className="dashboard-error-card" role="alert"><strong>Scenario could not be calculated:</strong> {activeRun.errorMessage}</Card>}
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
             <Card style={{ padding: 16 }}>
@@ -401,9 +406,8 @@ export function OptimizationPage({ role, onNotify }) {
                       <strong style={{ fontSize: 14 }}>{rec.title}</strong>
                     </div>
                     <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{rec.rationale}</p>
-                    <small style={{ color: '#24513a', fontWeight: 600 }}>
-                      Est. savings: ${rec.estimatedSavingsUsd}/day · Peak impact: -{rec.peakImpactKw} kW
-                      {rec.reviewedBy ? ` · Reviewed by ${rec.reviewedBy.fullName}` : ''}
+                    <small style={{ color: 'var(--muted)' }}>
+                      Guidance only; see the combined estimate above. {rec.reviewedBy ? `Reviewed by ${rec.reviewedBy.fullName}` : ''}
                     </small>
                   </div>
                   {canManage && (

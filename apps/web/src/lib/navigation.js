@@ -5,7 +5,7 @@ export const navSections = [
     { label: 'Overview', path: '/', icon: 'overview', roles: ['owner', 'manager', 'analyst', 'technician', 'support'] },
     { label: 'Facilities', path: '/facilities', icon: 'facilities', roles: ['owner', 'manager', 'analyst', 'technician', 'support'], consumerOnly: true },
     { label: 'Energy monitoring', path: '/monitoring', icon: 'monitoring', roles: ['owner', 'manager', 'analyst', 'technician'] },
-    { label: 'Assets', path: '/assets', icon: 'assets', roles: ['owner', 'manager', 'technician'], consumerOnly: true },
+    { label: 'Assets', path: '/assets', icon: 'assets', roles: ['owner', 'manager', 'analyst', 'technician'], consumerOnly: true },
     { label: 'Forecasting', path: '/forecasting', icon: 'forecasting', roles: ['owner', 'manager', 'analyst'] },
     { label: 'Optimization', path: '/optimization', icon: 'optimization', roles: ['owner', 'manager'] },
     { label: 'Provider grid', path: '/provider', icon: 'bolt', roles: ['owner', 'manager', 'analyst', 'technician'], providerOnly: true },

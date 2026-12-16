@@ -13,7 +13,7 @@ const runForecastSchema = z.object({
   granularity: z.enum(['HOURLY', 'DAILY']).default('HOURLY'),
   horizonCount: z.coerce.number().int().min(4).max(72).optional(),
   algorithm: z
-    .enum(['SEASONAL_MOVING_AVG', 'EXPONENTIAL_SMOOTHING', 'SIMULATED_PROFILE'])
+    .enum(['SEASONAL_MOVING_AVG', 'EXPONENTIAL_SMOOTHING'])
     .default('SEASONAL_MOVING_AVG'),
 });
 
@@ -40,6 +40,7 @@ forecastingRouter.get(
       prisma.forecastRun.findMany({
         where: {
           organizationId: req.tenant.organizationId,
+          origin: { not: 'SIMULATED' },
           ...(facilityId ? { facilityId } : {}),
           ...(granularity ? { granularity } : {}),
         },
@@ -80,7 +81,7 @@ forecastingRouter.get(
         points: { orderBy: { targetAt: 'asc' } },
       },
     });
-    if (!run) throw httpError(404, 'FORECAST_NOT_FOUND', 'Forecast run not found');
+    if (!run || run.origin === 'SIMULATED') throw httpError(404, 'FORECAST_NOT_FOUND', 'Forecast run not found');
 
     res.json({ success: true, data: { run } });
   })
@@ -150,7 +151,7 @@ forecastingRouter.post(
       },
       include: { points: { orderBy: { targetAt: 'asc' } } },
     });
-    if (!run) throw httpError(404, 'FORECAST_NOT_FOUND', 'Forecast run not found');
+    if (!run || run.origin === 'SIMULATED') throw httpError(404, 'FORECAST_NOT_FOUND', 'Forecast run not found');
     if (!run.points.length) {
       res.json({ success: true, data: { run, matchedPoints: 0 } });
       return;
@@ -162,6 +163,7 @@ forecastingRouter.post(
       where: {
         organizationId: req.tenant.organizationId,
         facilityId: run.facilityId,
+        dataSource: { not: 'SIMULATED' },
         recordedAt: { gte: start, lte: end },
       },
       orderBy: { recordedAt: 'asc' },

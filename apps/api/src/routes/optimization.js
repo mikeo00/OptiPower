@@ -68,8 +68,11 @@ optimizationRouter.get(
           },
         },
         orderBy: { createdAt: 'desc' },
-        take: 20,
-      }),
+        take: 50,
+      }).then((items) => items.filter((run) => (
+        run.assumptions?.demandSource === 'RECENT_MEASUREMENTS' ||
+        (run.assumptions?.demandSource === 'LATEST_FORECAST' && ['BASELINE', 'MODEL'].includes(run.assumptions?.forecastOrigin))
+      )).slice(0, 20)),
     ]);
 
     res.json({ success: true, data: { facilities, runs } });
@@ -94,6 +97,9 @@ optimizationRouter.get(
       },
     });
     if (!run) throw httpError(404, 'OPTIMIZATION_NOT_FOUND', 'Optimization run not found');
+    const dataSourceValid = run.assumptions?.demandSource === 'RECENT_MEASUREMENTS' ||
+      (run.assumptions?.demandSource === 'LATEST_FORECAST' && ['BASELINE', 'MODEL'].includes(run.assumptions?.forecastOrigin));
+    if (!dataSourceValid) throw httpError(404, 'OPTIMIZATION_NOT_FOUND', 'Optimization run not found');
 
     res.json({ success: true, data: { run } });
   })

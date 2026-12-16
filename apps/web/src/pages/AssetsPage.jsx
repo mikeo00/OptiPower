@@ -34,6 +34,7 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 
 const ASSET_CATALOG = [
   { type: 'GRID_CONNECTION', label: 'Grid Connection', short: 'GRID', tone: 'blue', defaultKw: 250 },
@@ -77,7 +78,7 @@ function EnergyAssetNode({ data, selected }) {
       </div>
       <div className="flow-node-title">{data.label}</div>
       <div className="flow-node-metrics">
-        <span>{Number(data.currentPowerKw || 0)} kW</span>
+        <span>Configured {Number(data.currentPowerKw || 0)} kW</span>
         <small>/ {Number(data.capacityKw || 0)} kW cap</small>
       </div>
       {data.assetType === 'BATTERY_STORAGE' && (
@@ -113,12 +114,13 @@ function decorateEdge(edge, nodes) {
   };
 }
 
-function DiagramCanvas({ facilityId, canEdit, onNotify }) {
+function DiagramCanvas({ facilityId, facilities, assets, canEdit, onNotify, onOpenInventory, onFacilityChange }) {
   const wrapperRef = useRef(null);
   const { screenToFlowPosition } = useReactFlow();
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [selectedNodeId, setSelectedNodeId] = useState(null);
+  const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -129,10 +131,21 @@ function DiagramCanvas({ facilityId, canEdit, onNotify }) {
     setError('');
     try {
       const result = await apiRequest(`/assets/diagrams/${facilityId}`);
-      const loadedNodes = result.diagram?.nodes ?? [];
-      const loadedEdges = result.diagram?.edges ?? [];
-      setNodes(loadedNodes);
-      setEdges(loadedEdges.map((e) => decorateEdge(e, loadedNodes)));
+      const savedNodes = result.diagram?.nodes ?? [];
+      const savedById = new Map(savedNodes.map((node) => [node.id, node]));
+      const loadedNodes = (result.assets ?? []).map((asset, index) => ({
+        id: asset.id,
+        type: 'energyAsset',
+        position: savedById.get(asset.id)?.position ?? { x: 180 + (index % 3) * 260, y: 130 + Math.floor(index / 3) * 190 },
+        data: { assetId: asset.id, label: asset.name, assetType: asset.assetType, status: asset.status, capacityKw: asset.capacityKw, currentPowerKw: asset.currentPowerKw, batteryChargePct: asset.batteryChargePct, diagramOnly: false },
+      }));
+      const inventoryIds = new Set(loadedNodes.map((node) => node.id));
+      const diagramSymbols = savedNodes.filter((node) => !inventoryIds.has(node.id)).map((node) => ({ ...node, type: 'energyAsset', data: { ...node.data, diagramOnly: true } }));
+      const allNodes = [...loadedNodes, ...diagramSymbols];
+      const nodeIds = new Set(allNodes.map((node) => node.id));
+      const loadedEdges = (result.diagram?.edges ?? []).filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
+      setNodes(allNodes);
+      setEdges(loadedEdges.map((e) => decorateEdge(e, allNodes)));
       setSelectedNodeId(null);
     } catch (cause) {
       setError(cause.message || 'Unable to load energy diagram.');
@@ -162,40 +175,58 @@ function DiagramCanvas({ facilityId, canEdit, onNotify }) {
     [canEdit, nodes, setEdges]
   );
 
-  function addNodeAt(assetType, position) {
+  function addNodeAt(asset, position) {
     if (!canEdit) return;
-    const meta = TYPE_META[assetType];
-    const id = `node-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const newNode = {
-      id,
+      id: asset.id,
       type: 'energyAsset',
       position,
       data: {
-        label: meta.label,
-        assetType,
-        status: 'ONLINE',
-        capacityKw: meta.defaultKw,
-        currentPowerKw: Math.round(meta.defaultKw * 0.6),
-        batteryChargePct: assetType === 'BATTERY_STORAGE' ? 78 : null,
+        assetId: asset.id,
+        label: asset.name,
+        assetType: asset.assetType,
+        status: asset.status,
+        capacityKw: asset.capacityKw,
+        currentPowerKw: asset.currentPowerKw,
+        batteryChargePct: asset.batteryChargePct,
+        diagramOnly: false,
       },
     };
-    setNodes((nds) => [...nds, newNode]);
+    setNodes((nds) => nds.some((node) => node.id === asset.id) ? nds : [...nds, newNode]);
+    setSelectedNodeId(asset.id);
+  }
+
+  function addCatalogNode(assetType, position) {
+    if (!canEdit) return;
+    const meta = TYPE_META[assetType];
+    const id = `diagram-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    setNodes((current) => [...current, {
+      id,
+      type: 'energyAsset',
+      position,
+      data: { label: meta.label, assetType, status: 'ONLINE', capacityKw: meta.defaultKw, currentPowerKw: Math.round(meta.defaultKw * 0.6), batteryChargePct: assetType === 'BATTERY_STORAGE' ? 78 : null, diagramOnly: true },
+    }]);
     setSelectedNodeId(id);
   }
 
   function onDrop(event) {
     event.preventDefault();
-    const assetType = event.dataTransfer.getData('application/optipower-asset');
-    if (!assetType) return;
+    const plainValue = event.dataTransfer.getData('text/plain');
+    const assetType = event.dataTransfer.getData('application/optipower-asset-type') || (plainValue.startsWith('type:') ? plainValue.slice(5) : '');
+    if (TYPE_META[assetType]) {
+      addCatalogNode(assetType, screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+      return;
+    }
+    const assetId = event.dataTransfer.getData('application/optipower-asset') || (plainValue.startsWith('asset:') ? plainValue.slice(6) : '');
+    const asset = assets.find((item) => item.id === assetId);
+    if (!asset) return;
     const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-    addNodeAt(assetType, position);
+    addNodeAt(asset, position);
   }
 
   function updateSelectedData(patch) {
-    if (!selectedNodeId) return;
-    setNodes((nds) =>
-      nds.map((n) => (n.id === selectedNodeId ? { ...n, data: { ...n.data, ...patch } } : n))
-    );
+    if (!selectedNodeId || !canEdit) return;
+    setNodes((current) => current.map((node) => node.id === selectedNodeId ? { ...node, data: { ...node.data, ...patch } } : node));
   }
 
   function deleteSelectedNode() {
@@ -234,26 +265,38 @@ function DiagramCanvas({ facilityId, canEdit, onNotify }) {
   }
 
   return (
-    <div className="diagram-workspace">
+    <div className={`diagram-workspace ${sidePanelOpen ? 'diagram-tools-open' : ''}`}>
       <Card className="diagram-palette">
-        <span className="widget-card-title">Components</span>
-        <p className="widget-kpi-sub">Drag onto canvas or click to add</p>
+        <div className="diagram-drawer-heading"><div><span className="widget-card-title">Asset library</span><p className="widget-kpi-sub">Drag a component onto the map. Library items are diagram symbols with starter settings, not live equipment.</p></div><Button variant="plain" size="sm" onClick={() => setSidePanelOpen(false)}>Close</Button></div>
         <div className="diagram-palette-list">
           {ASSET_CATALOG.map((item) => (
+            <button key={item.type} type="button" className="diagram-palette-item" draggable={canEdit}
+              onDragStart={(event) => { event.dataTransfer.setData('application/optipower-asset-type', item.type); event.dataTransfer.setData('text/plain', `type:${item.type}`); event.dataTransfer.effectAllowed = 'copy'; }}
+              onClick={() => addCatalogNode(item.type, { x: 300 + nodes.length * 28, y: 180 + nodes.length * 22 })} disabled={!canEdit}>
+              <Badge tone="neutral">{item.short}</Badge><span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+        <div className="diagram-drawer-divider" />
+        <span className="widget-card-title">Facility inventory</span>
+        <p className="widget-kpi-sub">Saved equipment records. Drag one to link it to this diagram.</p>
+        <div className="diagram-palette-list">
+          {assets.filter((asset) => !nodes.some((node) => node.id === asset.id)).map((asset) => (
             <button
-              key={item.type}
+              key={asset.id}
               type="button"
               className="diagram-palette-item"
               draggable={canEdit}
               onDragStart={(e) => {
-                e.dataTransfer.setData('application/optipower-asset', item.type);
+                e.dataTransfer.setData('application/optipower-asset', asset.id);
+                e.dataTransfer.setData('text/plain', `asset:${asset.id}`);
                 e.dataTransfer.effectAllowed = 'move';
               }}
-              onClick={() => addNodeAt(item.type, { x: 180 + nodes.length * 25, y: 120 + nodes.length * 20 })}
+              onClick={() => addNodeAt(asset, { x: 180 + nodes.length * 25, y: 120 + nodes.length * 20 })}
               disabled={!canEdit}
             >
-              <Badge tone="neutral">{item.short}</Badge>
-              <span>{item.label}</span>
+              <Badge tone="neutral">{TYPE_META[asset.assetType]?.short ?? 'AST'}</Badge>
+              <span>{asset.name}</span>
             </button>
           ))}
         </div>
@@ -270,6 +313,15 @@ function DiagramCanvas({ facilityId, canEdit, onNotify }) {
       </Card>
 
       <Card className="diagram-canvas-card" ref={wrapperRef}>
+        <div className="diagram-map-toolbar">
+          <div className="diagram-toolbar-left"><Button variant="secondary" size="sm" onClick={() => window.dispatchEvent(new Event('optipower-open-assets-navigation'))}>☰ Main menu</Button><strong>Energy flow map</strong><Select aria-label="Choose facility" value={facilityId} onChange={(event) => onFacilityChange(event.target.value)} options={facilities.map((facility) => ({ value: facility.id, label: facility.name }))} /></div>
+          <div className="diagram-map-actions">
+            <Button variant="secondary" size="sm" onClick={onOpenInventory}>Inventory</Button>
+            <Button variant="secondary" size="sm" onClick={() => setSidePanelOpen((open) => !open)}>{sidePanelOpen ? 'Hide assets' : 'Show assets'}</Button>
+            <Button variant="secondary" size="sm" onClick={loadDiagram} disabled={loading}>Reload</Button>
+            {canEdit && <Button variant="primary" size="sm" onClick={saveDiagram} disabled={saving}>{saving ? 'Saving…' : 'Save map'}</Button>}
+          </div>
+        </div>
         {error && <div className="form-error" role="alert">{error}</div>}
         {loading ? (
           <div className="skeleton" style={{ height: '100%', minHeight: 460, borderRadius: 8 }} />
@@ -286,6 +338,7 @@ function DiagramCanvas({ facilityId, canEdit, onNotify }) {
               nodes={nodes}
               edges={edges}
               nodeTypes={nodeTypes}
+              nodesDraggable={canEdit}
               onNodesChange={canEdit ? onNodesChange : undefined}
               onEdgesChange={canEdit ? onEdgesChange : undefined}
               onConnect={onConnect}
@@ -293,6 +346,7 @@ function DiagramCanvas({ facilityId, canEdit, onNotify }) {
               onPaneClick={() => setSelectedNodeId(null)}
               deleteKeyCode={canEdit ? ['Backspace', 'Delete'] : null}
               fitView
+              fitViewOptions={{ padding: 0.32, minZoom: 0.12, maxZoom: 0.72 }}
             >
               <Background gap={20} color="#dbe3da" />
               <Controls />
@@ -306,49 +360,19 @@ function DiagramCanvas({ facilityId, canEdit, onNotify }) {
         <span className="widget-card-title">Node Inspector</span>
         {!selectedNode ? (
           <p className="widget-kpi-sub" style={{ marginTop: 8 }}>
-            Select a node on the canvas to configure its properties, capacity, status, or power flow.
+            Select an item on the map to inspect its settings.
           </p>
         ) : (
           <div className="facility-modal-form" style={{ marginTop: 10 }}>
-            <TextInput
-              label="Asset label"
-              disabled={!canEdit}
-              value={selectedNode.data.label ?? ''}
-              onChange={(e) => updateSelectedData({ label: e.target.value })}
-            />
-            <Select
-              label="Status"
-              disabled={!canEdit}
-              value={selectedNode.data.status ?? 'ONLINE'}
-              onChange={(e) => updateSelectedData({ status: e.target.value })}
-              options={STATUS_OPTIONS}
-            />
-            <TextInput
-              label="Capacity (kW)"
-              type="number"
-              min={0}
-              disabled={!canEdit}
-              value={String(selectedNode.data.capacityKw ?? 0)}
-              onChange={(e) => updateSelectedData({ capacityKw: Number(e.target.value) })}
-            />
-            <TextInput
-              label="Current power (kW)"
-              type="number"
-              disabled={!canEdit}
-              value={String(selectedNode.data.currentPowerKw ?? 0)}
-              onChange={(e) => updateSelectedData({ currentPowerKw: Number(e.target.value) })}
-            />
-            {selectedNode.data.assetType === 'BATTERY_STORAGE' && (
-              <TextInput
-                label="Battery charge (%)"
-                type="number"
-                min={0}
-                max={100}
-                disabled={!canEdit}
-                value={String(selectedNode.data.batteryChargePct ?? 0)}
-                onChange={(e) => updateSelectedData({ batteryChargePct: Number(e.target.value) })}
-              />
-            )}
+            <p><strong>{selectedNode.data.label}</strong><br/><span className="widget-kpi-sub">{selectedNode.data.assetType}</span></p>
+            {selectedNode.data.diagramOnly && canEdit ? <>
+              <TextInput label="Component name" value={selectedNode.data.label} onChange={(event) => updateSelectedData({ label: event.target.value })} />
+              <Select label="Status" value={selectedNode.data.status} onChange={(event) => updateSelectedData({ status: event.target.value })} options={STATUS_OPTIONS} />
+              <TextInput label="Configured capacity (kW)" type="number" min={0} value={String(selectedNode.data.capacityKw ?? 0)} onChange={(event) => updateSelectedData({ capacityKw: Number(event.target.value) })} />
+              <TextInput label="Configured power (kW)" type="number" value={String(selectedNode.data.currentPowerKw ?? 0)} onChange={(event) => updateSelectedData({ currentPowerKw: Number(event.target.value) })} />
+              {selectedNode.data.assetType === 'BATTERY_STORAGE' && <TextInput label="Charge level (%)" type="number" min={0} max={100} value={String(selectedNode.data.batteryChargePct ?? 0)} onChange={(event) => updateSelectedData({ batteryChargePct: Number(event.target.value) })} />}
+              <small className="widget-kpi-sub">Map symbol only. It does not create or control physical equipment.</small>
+            </> : <><p>Status: {selectedNode.data.status}<br/>Configured capacity: {selectedNode.data.capacityKw} kW<br/>Configured power: {selectedNode.data.currentPowerKw} kW</p><small className="widget-kpi-sub">Inventory settings, not live readings.</small></>}
             {canEdit && (
               <Button variant="secondary" size="sm" onClick={deleteSelectedNode}>
                 Remove node from diagram
@@ -366,13 +390,16 @@ const EMPTY_ASSET_FORM = {
   name: '',
   assetType: 'SOLAR_PANELS',
   status: 'ONLINE',
-  capacityKw: '100',
-  currentPowerKw: '65',
-  batteryChargePct: '80',
+  capacityKw: '',
+  currentPowerKw: '',
+  batteryChargePct: '',
+  batteryEnergyKwh: '',
 };
 
 export function AssetsPage({ role, onNotify }) {
-  const canEdit = role === 'owner' || role === 'manager' || role === 'technician';
+  const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
+  const canEdit = role === 'owner' || role === 'manager' || role === 'analyst' || role === 'technician';
+  const canManageInventory = role === 'owner' || role === 'manager' || role === 'technician';
   const canDelete = role === 'owner' || role === 'manager';
 
   const [tab, setTab] = useState('diagram');
@@ -415,6 +442,12 @@ export function AssetsPage({ role, onNotify }) {
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    if (sharedFacilityId && sharedFacilityId !== 'all' && facilities.some((facility) => facility.id === sharedFacilityId)) {
+      setSelectedFacilityId(sharedFacilityId);
+    }
+  }, [sharedFacilityId, facilities]);
+
   function openCreateAsset() {
     setEditingAsset(null);
     setForm({
@@ -433,7 +466,8 @@ export function AssetsPage({ role, onNotify }) {
       status: asset.status,
       capacityKw: String(asset.capacityKw),
       currentPowerKw: String(asset.currentPowerKw),
-      batteryChargePct: asset.batteryChargePct != null ? String(asset.batteryChargePct) : '80',
+      batteryChargePct: asset.batteryChargePct != null ? String(asset.batteryChargePct) : '',
+      batteryEnergyKwh: asset.metadata?.energyCapacityKwh != null ? String(asset.metadata.energyCapacityKwh) : '',
     });
     setFormOpen(true);
   }
@@ -452,6 +486,9 @@ export function AssetsPage({ role, onNotify }) {
         currentPowerKw: Number(form.currentPowerKw),
         batteryChargePct:
           form.assetType === 'BATTERY_STORAGE' ? Number(form.batteryChargePct) : null,
+        metadata: form.assetType === 'BATTERY_STORAGE' && form.batteryEnergyKwh !== ''
+          ? { ...(editingAsset?.metadata ?? {}), energyCapacityKwh: Number(form.batteryEnergyKwh) }
+          : (editingAsset?.metadata ?? null),
       };
       if (editingAsset) {
         await apiRequest(`/assets/${editingAsset.id}`, { method: 'PATCH', body: payload });
@@ -500,14 +537,14 @@ export function AssetsPage({ role, onNotify }) {
       label: 'Status',
       render: (a) => <Badge tone={statusTone(a.status)}>{a.status}</Badge>,
     },
-    { key: 'power', label: 'Power / Capacity', render: (a) => `${a.currentPowerKw} / ${a.capacityKw} kW` },
+    { key: 'power', label: 'Configured power / capacity', render: (a) => `${a.currentPowerKw} / ${a.capacityKw} kW` },
     {
       key: 'actions',
       label: '',
       render: (a) => (
         <div className="facility-row-actions">
           <Button size="sm" variant="secondary" onClick={() => openHistory(a)}>History</Button>
-          {canEdit && <Button size="sm" variant="plain" onClick={() => openEditAsset(a)}>Edit</Button>}
+          {canManageInventory && <Button size="sm" variant="plain" onClick={() => openEditAsset(a)}>Edit</Button>}
           {canDelete && <Button size="sm" variant="plain" onClick={() => setDeleteTarget(a)}>Delete</Button>}
         </div>
       ),
@@ -526,11 +563,11 @@ export function AssetsPage({ role, onNotify }) {
           {facilities.length > 0 && (
             <Select
               value={selectedFacilityId}
-              onChange={(e) => setSelectedFacilityId(e.target.value)}
+              onChange={(e) => { setSelectedFacilityId(e.target.value); setSharedFacilityId(e.target.value); }}
               options={facilities.map((f) => ({ value: f.id, label: f.name }))}
             />
           )}
-          {canEdit && (
+          {canManageInventory && (
             <Button variant="primary" onClick={openCreateAsset} disabled={!facilities.length}>
               + Add asset
             </Button>
@@ -538,7 +575,7 @@ export function AssetsPage({ role, onNotify }) {
         </div>
       </div>
 
-      <Card>
+      <Card className="assets-tabs-card">
         <Tabs
           value={tab}
           onChange={setTab}
@@ -562,7 +599,7 @@ export function AssetsPage({ role, onNotify }) {
         </Card>
       ) : tab === 'diagram' ? (
         <ReactFlowProvider>
-          <DiagramCanvas facilityId={selectedFacilityId} canEdit={canEdit} onNotify={onNotify} />
+          <DiagramCanvas facilityId={selectedFacilityId} facilities={facilities} assets={assets.filter((asset) => asset.facilityId === selectedFacilityId)} canEdit={canEdit} onNotify={onNotify} onOpenInventory={() => setTab('inventory')} onFacilityChange={(id) => { setSelectedFacilityId(id); setSharedFacilityId(id); }} />
         </ReactFlowProvider>
       ) : (
         <DataTable
@@ -576,7 +613,7 @@ export function AssetsPage({ role, onNotify }) {
       <Modal
         open={formOpen}
         title={editingAsset ? 'Edit energy asset' : 'Add energy asset'}
-        description="Configure asset capacity, status, and facility assignment."
+        description="This creates an inventory record. Status and power values are not synchronized with equipment unless readings are ingested."
         onClose={() => setFormOpen(false)}
       >
         <form className="facility-modal-form" onSubmit={saveAsset}>
@@ -617,7 +654,7 @@ export function AssetsPage({ role, onNotify }) {
               onChange={(e) => setForm((f) => ({ ...f, capacityKw: e.target.value }))}
             />
             <TextInput
-              label="Current power (kW)"
+              label="Configured power (kW)"
               type="number"
               required
               value={form.currentPowerKw}
@@ -625,14 +662,10 @@ export function AssetsPage({ role, onNotify }) {
             />
           </div>
           {form.assetType === 'BATTERY_STORAGE' && (
-            <TextInput
-              label="Battery charge (%)"
-              type="number"
-              min={0}
-              max={100}
-              value={form.batteryChargePct}
-              onChange={(e) => setForm((f) => ({ ...f, batteryChargePct: e.target.value }))}
-            />
+            <div className="facility-form-row">
+              <TextInput label="Battery charge (%)" type="number" min={0} required max={100} value={form.batteryChargePct} onChange={(e) => setForm((f) => ({ ...f, batteryChargePct: e.target.value }))} />
+              <TextInput label="Energy capacity (kWh)" type="number" min={0.1} step="0.1" required value={form.batteryEnergyKwh} onChange={(e) => setForm((f) => ({ ...f, batteryEnergyKwh: e.target.value }))} />
+            </div>
           )}
           <div className="modal-actions">
             <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancel</Button>
@@ -646,20 +679,20 @@ export function AssetsPage({ role, onNotify }) {
       <Modal
         open={Boolean(historyAsset)}
         title={`Historical Performance — ${historyAsset?.name ?? ''}`}
-        description="Power output (kW) vs configured capacity."
+        description="Recorded meter readings associated with this asset. Values submitted by users are not device-verified."
         onClose={() => setHistoryAsset(null)}
       >
-        <div className="widget-chart-box">
+        {historyData.length ? <div className="widget-chart-box">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={historyData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
               <XAxis dataKey="label" tick={{ fontSize: 11 }} />
               <YAxis tick={{ fontSize: 11 }} />
               <Tooltip />
-              <Area type="monotone" dataKey="powerKw" name="Power (kW)" stroke="#059669" fill="#a7f3d0" />
+              <Area type="monotone" dataKey="powerKw" name="Recorded demand (kW)" stroke="#059669" fill="#a7f3d0" />
             </AreaChart>
           </ResponsiveContainer>
-        </div>
+        </div> : <p className="widget-kpi-sub">No meter readings are associated with this asset yet.</p>}
       </Modal>
 
       <ConfirmDialog

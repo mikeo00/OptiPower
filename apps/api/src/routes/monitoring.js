@@ -6,13 +6,14 @@ import { broadcastMeasurement } from '../lib/realtime.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { detectAnomaly, telemetryProviders } from '../services/telemetryProviders.js';
 import { createAlert } from '../services/alertService.js';
+import { env } from '../config/env.js';
 
 export const monitoringRouter = Router();
 
 const recordSchema = z.object({
   facilityId: z.string().min(1),
   assetId: z.string().min(1).nullable().optional(),
-  dataSource: z.enum(['SENSOR', 'SIMULATED', 'EXTERNAL_API']).optional().default('SENSOR'),
+  dataSource: z.enum(['SENSOR']).optional().default('SENSOR'),
   consumptionKwh: z.coerce.number().nonnegative().max(1_000_000),
   powerDemandKw: z.coerce.number().nonnegative().max(1_000_000),
   voltageV: z.coerce.number().nonnegative().max(100_000).nullable().optional(),
@@ -120,6 +121,7 @@ monitoringRouter.post(
   requireCsrf,
   requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
   asyncHandler(async (req, res) => {
+    if (env.NODE_ENV === 'production') throw httpError(404, 'NOT_FOUND', 'Route not found');
     const parsed = simulateSchema.safeParse(req.body);
     if (!parsed.success) throw httpError(400, 'INVALID_SIMULATION', 'Invalid simulation parameters');
 
@@ -128,6 +130,14 @@ monitoringRouter.post(
       select: { id: true, buildingAreaSqm: true },
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
+
+    if (parsed.data.assetId) {
+      const asset = await prisma.energyAsset.findFirst({
+        where: { id: parsed.data.assetId, facilityId: facility.id, organizationId: req.tenant.organizationId },
+        select: { id: true, status: true },
+      });
+      if (!asset) throw httpError(404, 'ASSET_NOT_FOUND', 'Asset not found in this facility');
+    }
 
     const generated = telemetryProviders.SIMULATED.generate({
       facilityAreaSqm: facility.buildingAreaSqm,
@@ -197,12 +207,16 @@ monitoringRouter.get(
 
     const where = {
       organizationId: req.tenant.organizationId,
+      dataSource: { not: 'SIMULATED' },
       recordedAt: { gte: since },
       ...(facilityId !== 'all' ? { facilityId } : {}),
       ...(assetId !== 'all' ? { assetId } : {}),
     };
 
-    const [measurements, facilities, assets] = await Promise.all([
+    const simulatedExcludedCountPromise = prisma.energyMeasurement.count({
+      where: { ...where, dataSource: 'SIMULATED' },
+    });
+    const [measurements, facilities, assets, simulatedExcludedCount] = await Promise.all([
       prisma.energyMeasurement.findMany({
         where,
         orderBy: { recordedAt: 'asc' },
@@ -225,6 +239,7 @@ monitoringRouter.get(
         include: { facility: { select: { id: true, name: true } } },
         orderBy: { name: 'asc' },
       }),
+      simulatedExcludedCountPromise,
     ]);
 
     const latest = measurements.at(-1) ?? null;
@@ -236,9 +251,12 @@ monitoringRouter.get(
             (measurements.reduce((sum, m) => sum + m.powerDemandKw, 0) / measurements.length) * 10
           ) / 10
         : 0;
-    const totalRenewableKw = measurements.reduce((sum, m) => sum + m.renewableKw, 0);
-    const totalGridImportKw = measurements.reduce((sum, m) => sum + m.gridImportKw, 0);
-    const hasSimulatedData = measurements.some((m) => m.dataSource === 'SIMULATED');
+    const totalRenewableKw = measurements.length
+      ? measurements.reduce((sum, m) => sum + m.renewableKw, 0) / measurements.length
+      : 0;
+    const totalGridImportKw = measurements.length
+      ? measurements.reduce((sum, m) => sum + m.gridImportKw, 0) / measurements.length
+      : 0;
 
     const byFacility = new Map();
     for (const f of facilities) {
@@ -265,7 +283,8 @@ monitoringRouter.get(
           avgDemandKw,
           totalRenewableKw: Math.round(totalRenewableKw * 10) / 10,
           totalGridImportKw: Math.round(totalGridImportKw * 10) / 10,
-          hasSimulatedData,
+          hasSimulatedData: false,
+          simulatedExcludedCount,
           measurementCount: measurements.length,
         },
         history: measurements.map((m) => ({

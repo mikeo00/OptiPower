@@ -70,13 +70,13 @@ const EMPTY_FORM = {
   name: '',
   address: '',
   facilityType: 'COMMERCIAL',
-  buildingAreaSqm: '2500',
-  operatingSchedule: 'Mon–Fri, 08:00–18:00',
-  energyTariff: 'Standard Commercial ($0.14/kWh)',
-  gridConnection: '3-Phase 400V / 500 kVA',
-  timeZone: 'UTC',
-  latitude: '33.8938',
-  longitude: '35.5018',
+  buildingAreaSqm: '',
+  operatingSchedule: '',
+  energyTariff: '',
+  gridConnection: '',
+  timeZone: '',
+  latitude: '',
+  longitude: '',
   providerId: '',
   providerTariffPlanId: '',
   useZoneCalculator: true,
@@ -286,12 +286,12 @@ export function FacilitiesPage({ role, onNotify }) {
     {
       key: 'demand',
       label: 'Current Demand',
-      render: (fac) => `${fac.metrics?.currentConsumptionKw ?? 0} kW`,
+      render: (fac) => fac.metrics?.currentConsumptionKw == null ? 'No recent reading' : `${fac.metrics.currentConsumptionKw} kW`,
     },
     {
       key: 'efficiency',
       label: 'Efficiency',
-      render: (fac) => <Badge tone="green">{fac.metrics?.efficiencyScore ?? 80}/100</Badge>,
+      render: () => <Badge tone="neutral">Not rated</Badge>,
     },
     {
       key: 'actions',
@@ -467,9 +467,9 @@ export function FacilitiesPage({ role, onNotify }) {
                 <h3>{selectedMapFacility.name}</h3>
                 <p>{selectedMapFacility.address}</p>
                 <div className="facility-meta-list">
-                  <div><span>Demand</span><strong>{selectedMapFacility.metrics?.currentConsumptionKw} kW</strong></div>
+                  <div><span>Latest recorded demand</span><strong>{selectedMapFacility.metrics?.currentConsumptionKw == null ? '—' : `${selectedMapFacility.metrics.currentConsumptionKw} kW`}</strong></div>
                   <div><span>Area</span><strong>{Number(selectedMapFacility.buildingAreaSqm).toLocaleString()} m²</strong></div>
-                  <div><span>Efficiency</span><strong>{selectedMapFacility.metrics?.efficiencyScore}/100</strong></div>
+                  <div><span>Efficiency</span><strong>Not rated</strong></div>
                   <div><span>Coordinates</span><strong>{selectedMapFacility.latitude ?? '—'}, {selectedMapFacility.longitude ?? '—'}</strong></div>
                 </div>
                 <Link to={`/facilities/${selectedMapFacility.id}`}>
@@ -503,9 +503,9 @@ export function FacilitiesPage({ role, onNotify }) {
                 </Badge>
               </div>
               <div className="facility-meta-list">
-                <div><span>Demand</span><strong>{fac.metrics?.currentConsumptionKw ?? 0} kW</strong></div>
+                <div><span>Latest recorded demand</span><strong>{fac.metrics?.currentConsumptionKw == null ? '—' : `${fac.metrics.currentConsumptionKw} kW`}</strong></div>
                 <div><span>Area</span><strong>{Number(fac.buildingAreaSqm).toLocaleString()} m²</strong></div>
-                <div><span>Efficiency</span><strong>{fac.metrics?.efficiencyScore ?? 80}/100</strong></div>
+                <div><span>Efficiency</span><strong>Not rated</strong></div>
                 <div><span>Team</span><strong>{fac.assignments?.length ?? 0} assigned</strong></div>
               </div>
               <div className="facility-card-actions">

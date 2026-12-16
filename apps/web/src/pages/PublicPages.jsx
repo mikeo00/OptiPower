@@ -7,33 +7,33 @@ import { Badge, Button, Card, IconButton, Select, TextInput } from '../component
 const FEATURES = [
   {
     icon: 'monitoring',
-    title: 'Real-Time Telemetry & Anomalies',
-    description: 'Stream live kW demand, voltage, solar generation, and battery SoC via Socket.IO with automatic spike detection.',
+    title: 'Meter Reading & Anomaly Review',
+    description: 'Record readings, review trends, and flag demand or voltage anomalies. Device readings are not authenticated in this deployment.',
   },
   {
     icon: 'assets',
     title: 'Interactive Energy Diagrams',
-    description: 'Drag, connect, and inspect grid feeds, solar arrays, batteries, and generators on a live React Flow canvas.',
+    description: 'Maintain an asset inventory and map existing facility assets and their connections. Readings appear only when submitted for an asset.',
   },
   {
     icon: 'forecasting',
-    title: 'Pluggable Load Forecasting',
-    description: 'Asynchronous hourly and daily consumption forecasts with confidence intervals, backtest MAPE, and transparent model origins.',
+    title: 'Historical Load Forecasting',
+    description: 'Baseline and smoothing forecasts use recorded history. Forecasting is unavailable until the selected facility has enough readings.',
   },
   {
     icon: 'optimization',
-    title: '24h Dispatch Optimization',
-    description: 'Optimize battery arbitrage, peak shaving, and TOU tariffs with explainable recommendations and human approval.',
+    title: 'Dispatch Scenario Analysis',
+    description: 'Compare a rule-based dispatch estimate with a measured baseline. Scenarios are advisory estimates and never control equipment.',
   },
   {
     icon: 'notifications',
     title: 'Multi-Channel Alerting',
-    description: 'Severity-ranked operational alerts with acknowledgement workflows, inbox badges, and resilient email delivery.',
+    description: 'Review and acknowledge recorded operational alerts. Email delivery requires an external provider configuration.',
   },
   {
     icon: 'reports',
-    title: 'CSV/PDF Reports & Live Support',
-    description: 'Generate scheduled energy, cost, and carbon reports in CSV/PDF and collaborate in tenant-isolated support chat.',
+    title: 'CSV/PDF Reports & Support',
+    description: 'Generate reports from recorded readings, schedule recurring runs, and collaborate in organization-scoped support.',
   },
 ];
 
@@ -41,67 +41,67 @@ const SPECIALTIES = [
   {
     key: 'factories',
     label: 'Factories',
-    headline: 'Peak demand shaving & 3-phase load balancing',
-    summary: 'Eliminate costly utility demand charges across heavy production shifts without interrupting assembly lines.',
+    headline: 'Track load patterns across production shifts',
+    summary: 'Record facility demand and compare tariff-based dispatch scenarios using submitted meter readings.',
     bullets: [
-      'Detect abnormal motor/feeder spikes in real time',
-      'Schedule battery discharge during peak manufacturing tariffs',
-      'Compare energy intensity per square meter across plants',
+      'Flag unusual submitted demand readings',
+      'Review advisory battery dispatch scenarios',
+      'Compare recorded consumption across facilities',
     ],
-    metricLabel: 'Typical peak reduction',
-    metricValue: '18–26%',
+    metricLabel: 'Meter connection',
+    metricValue: 'Not configured',
   },
   {
     key: 'hotels',
     label: 'Hotels',
-    headline: '24/7 hospitality comfort at lower utility cost',
-    summary: 'Align HVAC, chillers, and rooftop solar with occupancy cycles and time-of-use electricity rates.',
+    headline: 'Review building consumption and tariffs',
+    summary: 'Keep facility details, tariffs, and submitted consumption readings in one workspace.',
     bullets: [
-      'Hourly & 14-day consumption forecasts for seasonal planning',
-      'Automated overnight off-peak battery pre-charging',
-      'Executive monthly cost & carbon reports for ownership groups',
+      'Run forecasts when sufficient historical readings exist',
+      'Compare tariff and battery dispatch scenarios',
+      'Export reports based on recorded readings',
     ],
-    metricLabel: 'Off-peak arbitrage savings',
-    metricValue: '14–22%',
+    metricLabel: 'Forecasts',
+    metricValue: 'History required',
   },
   {
     key: 'hospitals',
     label: 'Hospitals',
     headline: 'Critical power resilience & backup readiness',
-    summary: 'Monitor main distribution, battery reserves, and diesel generators continuously with zero black-box automation.',
+    summary: 'Maintain asset inventory and review submitted battery and generator readings.',
     bullets: [
-      'Instant alerts when battery SoC drops below reserve thresholds',
-      'Generator dispatch cost modeling and readiness tracking',
-      'Strict role-based access and full audit trail compliance',
+      'Flag low state-of-charge readings',
+      'Review advisory generator dispatch scenarios',
+      'Use organization roles and audit history',
     ],
-    metricLabel: 'Advisory reserve safety',
-    metricValue: '100% Human-Approved',
+    metricLabel: 'Equipment control',
+    metricValue: 'Not enabled',
   },
   {
     key: 'commercial',
     label: 'Commercial Buildings',
-    headline: 'Solar self-consumption & portfolio benchmarking',
-    summary: 'Unify office towers and retail campuses into one multi-tenant workspace with customizable KPI dashboards.',
+    headline: 'Review energy use across facilities',
+    summary: 'Organize facilities and compare their recorded readings in a multi-tenant workspace.',
     bullets: [
       'Drag-and-drop widget layouts saved per user',
-      'Facility-by-facility cost and efficiency comparison',
-      'Scheduled weekly PDF digests for property managers',
+      'Facility-by-facility consumption comparisons',
+      'Schedule recurring report generation',
     ],
-    metricLabel: 'Solar utilization lift',
-    metricValue: '+31%',
+    metricLabel: 'Efficiency score',
+    metricValue: 'Not calculated',
   },
   {
     key: 'industrial',
     label: 'Industrial Facilities',
-    headline: 'Multi-site telemetry, forecasting & carbon accounting',
-    summary: 'Scale across regional distribution centers with RabbitMQ background workers and OpenAPI integrations.',
+    headline: 'Organize multi-site energy records',
+    summary: 'Manage facility inventory, review readings, and export estimated energy and carbon reports.',
     bullets: [
-      'Sensor, external inverter API, and simulation data providers',
-      'CO2e emissions tracking and exportable compliance tables',
-      'Dedicated Support role with scoped operational log visibility',
+      'Manual reading entry; device integrations are not configured',
+      'Estimated emissions use configured factors',
+      'Organization-scoped support and audit history',
     ],
-    metricLabel: 'API & Worker latency',
-    metricValue: '< 150 ms',
+    metricLabel: 'Integrations',
+    metricValue: 'Not configured',
   },
 ];
 
@@ -248,7 +248,7 @@ export function PublicHomePage() {
               Monitor, forecast, and <span>optimize every kilowatt.</span>
             </h1>
             <p className="pub-hero-sub">
-              OptiPower unifies facility telemetry, interactive energy-flow diagrams, load forecasting, and tariff-aware battery optimization in one secure multi-tenant platform.
+              OptiPower organizes facility inventory and submitted meter readings, with historical forecasts and advisory dispatch scenarios when the required data is available.
             </p>
             <div className="pub-hero-cta">
               <Link to={session ? '/' : '/register'} className="button button-primary pub-btn-lg">
@@ -316,7 +316,7 @@ export function PublicHomePage() {
           <div className="pub-section-head">
             <Badge tone="green">CORE CAPABILITIES</Badge>
             <h2>Everything energy teams need, built as one cohesive platform</h2>
-            <p>From real-time meter ingestion and React Flow diagrams to RabbitMQ-backed forecasting and CSV/PDF reporting.</p>
+            <p>Recorded readings, facility asset diagrams, data-backed forecasting, advisory dispatch scenarios, and CSV/PDF reports.</p>
           </div>
           <div className="pub-feature-grid">
             {FEATURES.map((feat) => (
@@ -415,7 +415,7 @@ export function AboutPage() {
             <Badge tone="muted">ABOUT THE CREATOR & PHILOSOPHY</Badge>
             <h2 style={{ margin: '4px 0', fontSize: 22 }}>Engineering-first energy intelligence</h2>
             <p style={{ margin: 0, fontSize: 14, lineHeight: 1.7, color: '#5c6b61' }}>
-              We designed OptiPower as a maintainable modular monolith—combining React, Vite, Recharts, and React Flow on the frontend with Express, PostgreSQL, Prisma, Socket.IO, and RabbitMQ on the backend. Every forecast clearly states whether it is a statistical baseline, a smoothing model, or a simulated profile, and every optimization recommendation requires explicit human approval.
+              The workspace records facility and asset details, builds baseline or smoothing forecasts from historical readings, and estimates advisory dispatch scenarios. It does not verify readings against devices or control equipment.
             </p>
           </Card>
 

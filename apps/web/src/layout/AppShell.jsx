@@ -5,6 +5,7 @@ import { Icon } from '../components/Icon.jsx';
 import { Badge, Button, Drawer, EmptyState, IconButton, Popover, Select, Skeleton } from '../components/ui/index.jsx';
 import { navSections, routeDetails } from '../lib/navigation.js';
 import { apiRequest } from '../lib/api.js';
+import { FacilityContext } from '../lib/FacilityContext.jsx';
 
 const roleLabels = { OWNER: 'Owner', MANAGER: 'Manager', ANALYST: 'Analyst', TECHNICIAN: 'Technician', SUPPORT: 'Support' };
 
@@ -19,6 +20,8 @@ function readPreferences() {
 
 export function AppShell({ children, session, onOrganizationChange, onLogout, switching }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [desktopNavOpen, setDesktopNavOpen] = useState(true);
+  const [assetsNavOpen, setAssetsNavOpen] = useState(false);
   const [serviceState, setServiceState] = useState('checking');
   const [preferences, setPreferences] = useState(readPreferences);
   const [facilities, setFacilities] = useState([]);
@@ -41,6 +44,11 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
   })).filter((section) => section.items.length > 0), [role, organization?.kind]);
   const facility = facilities.find((item) => item.id === facilityId);
 
+  function selectFacility(id) {
+    setFacilityId(id);
+    if (organization?.id) localStorage.setItem(`optipower-facility-${organization.id}`, id);
+  }
+
   async function checkService() {
     setServiceState('checking');
     try {
@@ -55,6 +63,26 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
 
   useEffect(() => { checkService(); }, []);
   useEffect(() => {
+    const openAssetsNavigation = () => {
+      if (window.matchMedia('(max-width: 860px)').matches) {
+        document.body.classList.remove('assets-navigation-open');
+        setMobileNavOpen(true);
+      } else {
+        document.body.classList.add('assets-navigation-open');
+        setDesktopNavOpen(true);
+        setAssetsNavOpen(true);
+      }
+    };
+    window.addEventListener('optipower-open-assets-navigation', openAssetsNavigation);
+    return () => window.removeEventListener('optipower-open-assets-navigation', openAssetsNavigation);
+  }, []);
+  useEffect(() => {
+    if (location.pathname !== '/assets') {
+      setAssetsNavOpen(false);
+      document.body.classList.remove('assets-navigation-open');
+    }
+  }, [location.pathname]);
+  useEffect(() => {
     const syncPreferences = (event) => setPreferences(event.detail ?? readPreferences());
     window.addEventListener('optipower-preferences-updated', syncPreferences);
     return () => window.removeEventListener('optipower-preferences-updated', syncPreferences);
@@ -68,7 +96,7 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
       const items = result.facilities;
       const savedId = localStorage.getItem(`optipower-facility-${organization.id}`);
       setFacilities(items);
-      setFacilityId(items.some((item) => item.id === savedId) ? savedId : items[0]?.id ?? '');
+      setFacilityId(savedId === 'all' ? 'all' : items.some((item) => item.id === savedId) ? savedId : items[0]?.id ?? 'all');
       setFacilitiesState('ready');
     }).catch(() => { if (!cancelled) { setFacilities([]); setFacilityId(''); setFacilitiesState('error'); } });
     return () => { cancelled = true; };
@@ -97,17 +125,17 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
   }
 
   function chooseFacility(event) {
-    setFacilityId(event.target.value);
-    if (organization?.id) localStorage.setItem(`optipower-facility-${organization.id}`, event.target.value);
+    selectFacility(event.target.value);
   }
 
   const organizationOptions = organizations.map(({ id, name }) => ({ value: id, label: name }));
-  const facilityOptions = facilities.length ? facilities.map(({ id, name }) => ({ value: id, label: name })) : [{ value: '', label: facilitiesState === 'loading' ? 'Loading facilities…' : facilitiesState === 'error' ? 'Facilities unavailable' : 'No facilities yet', disabled: true }];
+  const facilityOptions = facilities.length ? [{ value: 'all', label: 'All facilities' }, ...facilities.map(({ id, name }) => ({ value: id, label: name }))] : [{ value: '', label: facilitiesState === 'loading' ? 'Loading facilities…' : facilitiesState === 'error' ? 'Facilities unavailable' : 'No facilities yet', disabled: true }];
 
-  return <div className="app-frame" data-density={preferences.density === 'compact' ? 'compact' : 'comfortable'}>
-    <aside className="sidebar desktop-sidebar"><SidebarContent role={role} organization={organization} sections={itemsBySection} onNavigate={() => {}} /></aside>
+  return <div className={`app-frame ${desktopNavOpen ? '' : 'desktop-nav-closed'} ${assetsNavOpen ? 'assets-nav-open' : ''}`} data-density={preferences.density === 'compact' ? 'compact' : 'comfortable'}>
+    {desktopNavOpen && <aside className="sidebar desktop-sidebar"><SidebarContent role={role} organization={organization} sections={itemsBySection} onNavigate={() => { setAssetsNavOpen(false); document.body.classList.remove('assets-navigation-open'); }} onCloseSidebar={() => { setDesktopNavOpen(false); setAssetsNavOpen(false); document.body.classList.remove('assets-navigation-open'); }} /></aside>}
     <div className="app-main">
       <header className="app-header">
+        <IconButton label={desktopNavOpen ? 'Close navigation' : 'Open navigation'} className="desktop-nav-toggle" onClick={() => setDesktopNavOpen((open) => !open)}><Icon name="menu" /></IconButton>
         <IconButton label="Open navigation" className="mobile-menu-button" onClick={() => setMobileNavOpen(true)}><Icon name="menu" /></IconButton>
         <div className="breadcrumbs"><span className="breadcrumb-root">Workspace</span><span className="breadcrumb-divider">/</span><strong>{route.title}</strong></div>
         <div className="header-actions">
@@ -141,7 +169,7 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
       </header>
       <main className="page-content">
         <div className="page-context"><div className="context-status"><Badge tone="muted" dot>SECURE SESSION</Badge>{serviceState === 'checking' ? <span className="service-checking"><Skeleton className="status-skeleton" /> Checking API and database</span> : <Badge tone={serviceState === 'connected' ? 'green' : 'amber'} dot>{serviceState === 'connected' ? 'API and database connected' : 'API or database unavailable'}</Badge>}{serviceState === 'unavailable' && <Button variant="plain" size="sm" onClick={checkService}>Retry</Button>}</div><span className="context-workspace">{organization?.name} <span className="context-divider">/</span> {facility?.name ?? (facilitiesState === 'ready' ? 'No facilities yet' : 'Loading facilities…')}</span></div>
-        {children}
+        <FacilityContext.Provider value={{ facilityId, setFacilityId: selectFacility }}>{children}</FacilityContext.Provider>
       </main>
     </div>
     <Drawer open={mobileNavOpen} title="Navigation" onClose={() => setMobileNavOpen(false)}>
@@ -150,9 +178,10 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
   </div>;
 }
 
-function SidebarContent({ role, organization, sections, onNavigate }) {
+function SidebarContent({ role, organization, sections, onNavigate, onCloseSidebar }) {
   return <div className="sidebar-inner">
     <Link className="brand" to="/" onClick={onNavigate}><span className="brand-mark"><Icon name="bolt" size={18} strokeWidth={2.1} /></span><span>OptiPower</span></Link>
+    {onCloseSidebar && <IconButton className="sidebar-close-button" label="Close navigation" onClick={onCloseSidebar}><Icon name="close" size={16} /></IconButton>}
     <div className="sidebar-workspace"><span className="workspace-monogram">{initials(organization?.name)}</span><span><strong>{organization?.name ?? 'Organization'}</strong><small>Organization workspace</small></span></div>
     <nav className="side-nav" aria-label="Main navigation">
       {sections.map((section) => <div className="nav-section" key={section.label}><p className="nav-section-label">{section.label}</p>{section.items.map((item) => <NavLink key={item.path} to={item.path} end={item.path === '/'} onClick={onNavigate} className={({ isActive }) => `nav-item ${isActive ? 'nav-item-active' : ''}`}><Icon name={item.icon} size={18} /><span>{item.label}</span></NavLink>)}</div>)}

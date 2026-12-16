@@ -37,6 +37,10 @@ To run all services in containers (`web`, `api`, `worker`, `db`, `rabbitmq`), us
 
 See `apps/api/.env.example` for environment variables (`DATABASE_URL`, `ACCESS_TOKEN_SECRET`, `RABBITMQ_URL`, `EMAIL_WEBHOOK_URL`, `EMAIL_FROM`, `GLITCHTIP_DSN`). Never commit `.env` files or production credentials. API responses use `{ success, data }` on success and `{ success, error: { code, message } }` on failure.
 
+## User guide
+
+For a start-to-finish walkthrough of organization and facility setup, equipment records, the energy map, readings, dashboard, forecasting, and optimization, see [the Organization and Facility Manual](docs/organization-and-facility-user-manual.md).
+
 ## Milestone 0 — Foundation
 
 The repository has a React/Vite frontend, Express API, Prisma/PostgreSQL connection, structured logging, baseline security middleware, database-aware health endpoint, and a persistent local database volume.

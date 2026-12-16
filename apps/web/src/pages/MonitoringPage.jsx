@@ -22,22 +22,28 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 
 const EMPTY_FORM = {
   facilityId: '',
   assetId: '',
   dataSource: 'SENSOR',
-  consumptionKwh: '32.5',
-  powerDemandKw: '130',
-  voltageV: '231',
-  currentA: '188',
-  renewableKw: '42',
-  batterySocPct: '78',
-  gridImportKw: '88',
-  gridExportKw: '0',
+  consumptionKwh: '',
+  powerDemandKw: '',
+  voltageV: '',
+  currentA: '',
+  renewableKw: '',
+  batterySocPct: '',
+  gridImportKw: '',
+  gridExportKw: '',
 };
 
+function sourceLabel() {
+  return 'Manual entry (unverified)';
+}
+
 export function MonitoringPage({ role, onNotify }) {
+  const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canIngest = role === 'owner' || role === 'manager' || role === 'technician';
 
   const [facilityId, setFacilityId] = useState('all');
@@ -47,6 +53,8 @@ export function MonitoringPage({ role, onNotify }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [socketState, setSocketState] = useState('connecting');
+
+  useEffect(() => { if (sharedFacilityId) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -94,21 +102,6 @@ export function MonitoringPage({ role, onNotify }) {
       socket.disconnect();
     };
   }, [facilityId, assetId, loadMonitoring, onNotify]);
-
-  async function simulateReading(spike = false) {
-    const targetFacilityId =
-      facilityId !== 'all' ? facilityId : data?.facilities?.[0]?.id;
-    if (!targetFacilityId) return;
-    try {
-      await apiRequest('/monitoring/simulate', {
-        method: 'POST',
-        body: { facilityId: targetFacilityId, spike },
-      });
-      onNotify?.(spike ? 'Simulated anomaly spike recorded.' : 'Simulated telemetry point recorded.');
-    } catch (cause) {
-      setError(cause.message || 'Unable to simulate telemetry.');
-    }
-  }
 
   async function recordMeasurement(event) {
     event.preventDefault();
@@ -176,36 +169,19 @@ export function MonitoringPage({ role, onNotify }) {
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <Badge tone={socketState === 'connected' ? 'green' : 'amber'} dot>
               {socketState === 'connected'
-                ? 'SOCKET.IO LIVE'
+                ? 'REALTIME UPDATES CONNECTED'
                 : socketState === 'reconnecting'
                   ? 'RECONNECTING…'
                   : 'POLLING / OFFLINE'}
             </Badge>
-            {live?.hasSimulatedData && (
-              <Badge tone="amber">INCLUDES SIMULATED DATA</Badge>
-            )}
+            <Badge tone="amber">MANUAL READINGS · SOURCE UNVERIFIED</Badge>
+            {live?.simulatedExcludedCount > 0 && <Badge tone="amber">{live.simulatedExcludedCount} SIMULATED READINGS EXCLUDED</Badge>}
           </div>
           <h1>Energy Monitoring</h1>
-          <p>Live power demand, voltage/current telemetry, source breakdown, and anomaly detection.</p>
+          <p>Review recorded meter readings and anomalies. No meter connection is configured for this workspace.</p>
         </div>
         {canIngest && (
           <div className="dashboard-toolbar">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!data?.facilities?.length}
-              onClick={() => simulateReading(false)}
-            >
-              Simulate tick
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!data?.facilities?.length}
-              onClick={() => simulateReading(true)}
-            >
-              Simulate spike
-            </Button>
             <Button
               variant="primary"
               disabled={!data?.facilities?.length}
@@ -222,7 +198,7 @@ export function MonitoringPage({ role, onNotify }) {
           <Select
             label="Facility"
             value={facilityId}
-            onChange={(e) => setFacilityId(e.target.value)}
+            onChange={(e) => { setFacilityId(e.target.value); setSharedFacilityId(e.target.value); }}
             options={[
               { value: 'all', label: 'All facilities' },
               ...(data?.facilities ?? []).map((f) => ({ value: f.id, label: f.name })),
@@ -263,13 +239,13 @@ export function MonitoringPage({ role, onNotify }) {
         <div className="dashboard-grid">
           <div className="widget-slot widget-slot-sm">
             <Card className="widget-card">
-              <span className="widget-card-title">Live Demand</span>
+              <span className="widget-card-title">Latest Recorded Demand</span>
               <div className="widget-kpi">
                 <div className="widget-kpi-value">
                   {latest ? `${latest.powerDemandKw} kW` : '—'}
                 </div>
                 <span className="widget-kpi-sub">
-                  {latest ? `Source: ${latest.dataSource}` : 'No telemetry recorded yet'}
+                  {latest ? sourceLabel() : 'No meter reading recorded'}
                 </span>
               </div>
             </Card>
@@ -316,9 +292,9 @@ export function MonitoringPage({ role, onNotify }) {
 
           <div className="widget-slot widget-slot-md">
             <Card className="widget-card">
-              <span className="widget-card-title">Live & Historical Power Demand</span>
+              <span className="widget-card-title">Recorded Power Demand History</span>
               {!(data?.history?.length) ? (
-                <p className="widget-kpi-sub">Record or simulate a measurement to view live demand trends.</p>
+                <p className="widget-kpi-sub">No readings are recorded in this time range.</p>
               ) : (
                 <div className="widget-chart-box">
                   <ResponsiveContainer width="100%" height="100%">
@@ -381,7 +357,7 @@ export function MonitoringPage({ role, onNotify }) {
                 <div className="facility-alerts-list">
                   {data.anomalies.map((a) => (
                     <div key={a.id} className="facility-alert-item">
-                      <Badge tone="amber">{a.dataSource}</Badge>
+                      <Badge tone="amber">{sourceLabel()}</Badge>
                       <span>{a.anomalyReason} ({a.facility?.name})</span>
                       <small>{new Date(a.recordedAt).toLocaleTimeString()}</small>
                     </div>
@@ -396,7 +372,7 @@ export function MonitoringPage({ role, onNotify }) {
       <Modal
         open={modalOpen}
         title="Record energy measurement"
-        description="Ingest a measurement from a physical sensor or external API."
+        description="Enter a reading transcribed from a meter. This form does not connect to or verify a device."
         onClose={() => setModalOpen(false)}
       >
         <form className="facility-modal-form" onSubmit={recordMeasurement}>
@@ -405,16 +381,6 @@ export function MonitoringPage({ role, onNotify }) {
             value={form.facilityId}
             onChange={(e) => setForm((f) => ({ ...f, facilityId: e.target.value }))}
             options={(data?.facilities ?? []).map((f) => ({ value: f.id, label: f.name }))}
-          />
-          <Select
-            label="Data source"
-            value={form.dataSource}
-            onChange={(e) => setForm((f) => ({ ...f, dataSource: e.target.value }))}
-            options={[
-              { value: 'SENSOR', label: 'Physical Sensor / Meter' },
-              { value: 'EXTERNAL_API', label: 'External Energy API' },
-              { value: 'SIMULATED', label: 'Simulated' },
-            ]}
           />
           <div className="facility-form-row">
             <TextInput

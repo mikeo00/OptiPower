@@ -239,8 +239,8 @@ export function ProviderPage({ role, onNotify }) {
               <h2 style={{ margin: '6px 0 0', fontSize: 24 }}>{data?.summary?.connectedCount ?? 0}</h2>
             </Card>
             <Card style={{ padding: 16 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Total live grid load</span>
-              <h2 style={{ margin: '6px 0 0', fontSize: 24 }}>{data?.summary?.totalGridLoadKw ?? 0} kW</h2>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Latest recorded grid load</span>
+              <h2 style={{ margin: '6px 0 0', fontSize: 24 }}>{data?.summary?.totalGridLoadKw == null ? '—' : `${data.summary.totalGridLoadKw} kW`}</h2>
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Billed / Paid</span>
@@ -261,7 +261,7 @@ export function ProviderPage({ role, onNotify }) {
                   { key: 'org', label: 'Organization', render: (c) => <span><strong>{c.organizationName}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.organizationCategory}</small></span> },
                   { key: 'fac', label: 'Facility', render: (c) => `${c.name} (${c.facilityType})` },
                   { key: 'plan', label: 'Requested Plan', render: (c) => <Badge tone="muted">{c.tariffPlanName}</Badge> },
-                  { key: 'load', label: 'Est. Load', render: (c) => `${c.currentLoadKw} kW` },
+                  { key: 'load', label: 'Latest recorded load', render: (c) => c.currentLoadKw == null ? 'No recent meter data' : `${c.currentLoadKw} kW` },
                   {
                     key: 'decision',
                     label: '',
@@ -299,7 +299,7 @@ export function ProviderPage({ role, onNotify }) {
                   >
                     <span className="facility-pin-dot" />
                     <span className="facility-pin-label">
-                      {fac.name} · {fac.currentLoadKw} kW <small style={{ color: 'var(--muted)', fontWeight: 500 }}>({fac.organizationName})</small>
+                      {fac.name} · {fac.currentLoadKw == null ? 'No recent reading' : `${fac.currentLoadKw} kW`} <small style={{ color: 'var(--muted)', fontWeight: 500 }}>({fac.organizationName})</small>
                     </span>
                   </div>
                 ))
@@ -314,8 +314,8 @@ export function ProviderPage({ role, onNotify }) {
                 { key: 'org', label: 'Organization', render: (c) => <span><strong>{c.organizationName}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.organizationCategory}</small></span> },
                 { key: 'fac', label: 'Facility', render: (c) => <span><strong>{c.name}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.facilityType} · {c.address || '—'}</small></span> },
                 { key: 'plan', label: 'Tariff Plan', render: (c) => <Badge tone="muted">{c.tariffPlanName}</Badge> },
-                { key: 'load', label: 'Live Load', render: (c) => <strong>{c.currentLoadKw} kW</strong> },
-                { key: 'bill', label: 'Est. Monthly', render: (c) => `${c.estimatedMonthlyKwh?.toLocaleString()} kWh ($${c.estimatedMonthlyBillUsd})` },
+                { key: 'load', label: 'Latest recorded load', render: (c) => <strong>{c.currentLoadKw == null ? 'No recent reading' : `${c.currentLoadKw} kW`}</strong> },
+                { key: 'bill', label: 'Last 30 Days', render: (c) => c.estimatedMonthlyKwh == null ? 'No recent meter data' : `${c.estimatedMonthlyKwh.toLocaleString()} kWh ($${c.estimatedMonthlyBillUsd})` },
                 {
                   key: 'actions',
                   label: '',
@@ -438,7 +438,7 @@ export function ProviderPage({ role, onNotify }) {
             </p>
           )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <TextInput label="kWh used" type="number" step="0.1" value={invoiceForm.kwhUsed} onChange={(e) => setInvoiceForm({ ...invoiceForm, kwhUsed: e.target.value })} />
+            <TextInput label="kWh used" type="number" step="0.1" min="0.1" required value={invoiceForm.kwhUsed} onChange={(e) => setInvoiceForm({ ...invoiceForm, kwhUsed: e.target.value })} />
             <TextInput label="Amount due ($)" type="number" step="0.01" value={invoiceForm.amountUsd} onChange={(e) => setInvoiceForm({ ...invoiceForm, amountUsd: e.target.value })} />
           </div>
           <TextInput label="Note (optional)" value={invoiceForm.note} onChange={(e) => setInvoiceForm({ ...invoiceForm, note: e.target.value })} />

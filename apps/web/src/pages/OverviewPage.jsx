@@ -31,10 +31,11 @@ import {
 import { Badge, Button, Card, Select } from '../components/ui/index.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 
 const WIDGET_META = {
   'kpi-total-consumption': { title: 'Total Energy Consumption', category: 'KPI' },
-  'kpi-current-demand': { title: 'Current Power Demand', category: 'KPI' },
+  'kpi-current-demand': { title: 'Latest Recorded Demand', category: 'KPI' },
   'kpi-energy-cost': { title: 'Energy Costs', category: 'KPI' },
   'kpi-renewable-share': { title: 'Renewable Contribution', category: 'KPI' },
   'kpi-grid-dependency': { title: 'Grid Dependency', category: 'KPI' },
@@ -112,6 +113,7 @@ function SortableWidget({ widget, editMode, onResize, onRemove, children }) {
 }
 
 export function OverviewPage({ onNotify }) {
+  const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const [filters, setFilters] = useState({
     facilityId: 'all',
     dateRange: '7d',
@@ -127,6 +129,10 @@ export function OverviewPage({ onNotify }) {
   const [editMode, setEditMode] = useState(false);
   const [savingLayout, setSavingLayout] = useState(false);
   const [showAddPanel, setShowAddPanel] = useState(false);
+
+  useEffect(() => {
+    if (sharedFacilityId) setFilters((current) => current.facilityId === sharedFacilityId ? current : { ...current, facilityId: sharedFacilityId });
+  }, [sharedFacilityId]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -224,29 +230,29 @@ export function OverviewPage({ onNotify }) {
             <div className="widget-kpi-value">
               {kpis.totalConsumptionKwh.toLocaleString()} kWh
             </div>
-            <Badge tone="green">{kpis.consumptionDeltaPct}% vs prior period</Badge>
+              <span className="widget-kpi-sub">Measured telemetry in selected period</span>
           </div>
         );
       case 'kpi-current-demand':
         return (
           <div className="widget-kpi">
-            <div className="widget-kpi-value">{kpis.currentDemandKw} kW</div>
-            <span className="widget-kpi-sub">Peak: {kpis.peakDemandKw} kW</span>
+            <div className="widget-kpi-value">{kpis.currentDemandKw == null ? '—' : `${kpis.currentDemandKw} kW`}</div>
+            <span className="widget-kpi-sub">Peak: {kpis.peakDemandKw == null ? '—' : `${kpis.peakDemandKw} kW`}</span>
           </div>
         );
       case 'kpi-energy-cost':
         return (
           <div className="widget-kpi">
             <div className="widget-kpi-value">
-              ${kpis.energyCostUsd.toLocaleString()}
+              {kpis.energyCostUsd == null ? '—' : `$${kpis.energyCostUsd.toLocaleString()}`}
             </div>
-            <Badge tone="green">{kpis.costDeltaPct}% cost variance</Badge>
+              <span className="widget-kpi-sub">Measured kWh × configured tariff; blank if tariff is missing</span>
           </div>
         );
       case 'kpi-renewable-share':
         return (
           <div className="widget-kpi">
-            <div className="widget-kpi-value widget-kpi-value-accent">{kpis.renewableSharePct}%</div>
+            <div className="widget-kpi-value widget-kpi-value-accent">{overview.dataAvailable ? `${kpis.renewableSharePct}%` : '—'}</div>
             <span className="widget-kpi-sub">
               Solar: {kpis.solarKwh.toLocaleString()} kWh
             </span>
@@ -255,7 +261,7 @@ export function OverviewPage({ onNotify }) {
       case 'kpi-grid-dependency':
         return (
           <div className="widget-kpi">
-            <div className="widget-kpi-value">{kpis.gridDependencyPct}%</div>
+            <div className="widget-kpi-value">{overview.dataAvailable ? `${kpis.gridDependencyPct}%` : '—'}</div>
             <span className="widget-kpi-sub">
               Grid: {kpis.gridKwh.toLocaleString()} kWh
             </span>
@@ -264,7 +270,7 @@ export function OverviewPage({ onNotify }) {
       case 'kpi-battery-charge':
         return (
           <div className="widget-kpi">
-            <div className="widget-kpi-value">{kpis.batteryChargePct}%</div>
+            <div className="widget-kpi-value">{kpis.batteryChargePct == null ? '—' : `${kpis.batteryChargePct}%`}</div>
             <Badge tone={kpis.batteryStatus === 'Charging' ? 'green' : 'amber'}>
               {kpis.batteryStatus}
             </Badge>
@@ -274,9 +280,9 @@ export function OverviewPage({ onNotify }) {
         return (
           <div className="widget-kpi">
             <div className="widget-kpi-value">
-              {kpis.carbonEmissionsKg.toLocaleString()} kg
+              {overview.dataAvailable ? `${kpis.carbonEmissionsKg.toLocaleString()} kg` : '—'}
             </div>
-            <Badge tone="green">{kpis.carbonDeltaPct}% CO2e</Badge>
+              <span className="widget-kpi-sub">Estimated from grid import</span>
           </div>
         );
       case 'kpi-active-alerts':
@@ -291,18 +297,18 @@ export function OverviewPage({ onNotify }) {
       case 'kpi-efficiency-score':
         return (
           <div className="widget-kpi">
-            <div className="widget-kpi-value widget-kpi-value-accent">{kpis.efficiencyScore}/100</div>
-            <Badge tone="green">Grade {kpis.efficiencyGrade}</Badge>
+            <div className="widget-kpi-value widget-kpi-value-accent">{kpis.efficiencyScore == null ? '—' : `${kpis.efficiencyScore}/100`}</div>
+            <span className="widget-kpi-sub">No validated efficiency rating</span>
           </div>
         );
       case 'kpi-predicted-consumption':
         return (
           <div className="widget-kpi">
             <div className="widget-kpi-value">
-              {kpis.predictedConsumptionKwh.toLocaleString()} kWh
+              {kpis.predictedConsumptionKwh == null ? '—' : `${kpis.predictedConsumptionKwh.toLocaleString()} kWh`}
             </div>
             <span className="widget-kpi-sub">
-              {kpis.forecastConfidencePct}% model confidence
+              No forecast data
             </span>
           </div>
         );
@@ -460,7 +466,7 @@ export function OverviewPage({ onNotify }) {
           <Badge tone="green" dot>LIVE TELEMETRY</Badge>
           <h1>Energy Overview</h1>
           <p>
-            Real-time consumption, renewable contribution, and demand forecasting.
+            Recorded consumption, estimated source contribution, and data-backed forecasts where history is available.
           </p>
         </div>
         <div className="dashboard-toolbar">
@@ -505,12 +511,16 @@ export function OverviewPage({ onNotify }) {
         </div>
       </div>
 
+      {!loading && overview && !overview.dataAvailable && <Card className="dashboard-filters-card"><p className="widget-kpi-sub">No telemetry is recorded for this selection and period yet. Values will appear after meters report readings.</p></Card>}
+      {!loading && overview?.simulatedExcludedCount > 0 && <Card className="dashboard-filters-card"><p className="widget-kpi-sub">{overview.simulatedExcludedCount} simulated readings were excluded from these metrics.</p></Card>}
+      {!loading && overview?.dataAvailable && <Card className="dashboard-filters-card"><p className="widget-kpi-sub"><strong>Where these numbers come from:</strong> consumption is summed from saved meter entries; current demand is the newest entry and peak is the highest entry in this date range. Solar/grid shares use the source fields on those entries. Cost uses the facility’s configured tariff and is blank if one is missing. Emissions use a fixed 0.41 kg CO₂ per grid kWh estimate. Manually entered readings are not device-verified.</p></Card>}
+
       <Card className="dashboard-filters-card">
         <div className="dashboard-filters-grid">
           <Select
             label="Facility"
             value={filters.facilityId}
-            onChange={(e) => setFilters((f) => ({ ...f, facilityId: e.target.value }))}
+            onChange={(e) => { setSharedFacilityId(e.target.value); setFilters((f) => ({ ...f, facilityId: e.target.value })); }}
             options={[
               { value: 'all', label: 'All facilities' },
               ...(overview?.facilities ?? []).map((fac) => ({
@@ -549,8 +559,6 @@ export function OverviewPage({ onNotify }) {
               { value: 'all', label: 'All sources' },
               { value: 'grid', label: 'Electricity grid' },
               { value: 'solar', label: 'Solar panels' },
-              { value: 'battery', label: 'Battery storage' },
-              { value: 'generator', label: 'Diesel generator' },
             ]}
           />
         </div>

@@ -17,19 +17,6 @@ function hourlyTariff(hour, inputs) {
   return inputs.offPeakRate;
 }
 
-function solarProfileFactor(hour) {
-  if (hour < 6 || hour > 19) return 0;
-  const normalized = (hour - 6) / 13;
-  return Math.max(0, Math.sin(normalized * Math.PI));
-}
-
-function defaultDemandFactor(hour) {
-  if (hour >= 9 && hour <= 17) return 1.18;
-  if (hour >= 18 && hour <= 21) return 1.25;
-  if (hour >= 6 && hour <= 8) return 0.96;
-  return 0.68;
-}
-
 export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
   const run = await prisma.optimizationRun.findUnique({
     where: { id: optimizationRunId },
@@ -73,15 +60,22 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
     const batteries = assets.filter(
       (a) => a.assetType === 'BATTERY_STORAGE' && a.status !== 'OFFLINE' && a.status !== 'FAULT'
     );
-    const batteryPowerKw =
-      inputs.batteryChargeLimitKw ??
-      Math.max(0, batteries.reduce((sum, a) => sum + Number(a.capacityKw || 0), 0) || 100);
-    const batteryDischargeLimitKw = inputs.batteryDischargeLimitKw ?? batteryPowerKw;
-    const batteryEnergyKwh = Math.max(50, batteryPowerKw * 2.5);
-    const initialSocPct =
-      batteries.length && batteries[0].batteryChargePct != null
-        ? Number(batteries[0].batteryChargePct)
-        : 55;
+    const installedBatteryPowerKw = batteries.reduce((sum, a) => sum + Number(a.capacityKw || 0), 0);
+    const batteryModelComplete = batteries.length > 0 && batteries.every((asset) =>
+      Number(asset.metadata?.energyCapacityKwh) > 0 && asset.batteryChargePct != null
+    );
+    const batteryEnergyKwh = batteryModelComplete
+      ? batteries.reduce((sum, a) => sum + Number(a.metadata.energyCapacityKwh), 0)
+      : 0;
+    const batteryPowerKw = installedBatteryPowerKw > 0 && batteryModelComplete
+      ? Math.min(Number(inputs.batteryChargeLimitKw ?? installedBatteryPowerKw), installedBatteryPowerKw)
+      : 0;
+    const batteryDischargeLimitKw = installedBatteryPowerKw > 0
+      ? Math.min(Number(inputs.batteryDischargeLimitKw ?? installedBatteryPowerKw), installedBatteryPowerKw)
+      : 0;
+    const initialSocPct = batteryEnergyKwh > 0
+      ? batteries.reduce((sum, asset) => sum + Number(asset.metadata.energyCapacityKwh) * Number(asset.batteryChargePct), 0) / batteryEnergyKwh
+      : 0;
 
     const generators = assets.filter(
       (a) => a.assetType === 'DIESEL_GENERATOR' && a.status !== 'OFFLINE' && a.status !== 'FAULT'
@@ -97,21 +91,47 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
         facilityId: run.facilityId,
         granularity: 'HOURLY',
         status: 'COMPLETED',
+        origin: { not: 'SIMULATED' },
       },
       orderBy: { createdAt: 'desc' },
       include: { points: { orderBy: { targetAt: 'asc' }, take: 24 } },
     });
 
     const recentMeasurements = await prisma.energyMeasurement.findMany({
-      where: { organizationId: run.organizationId, facilityId: run.facilityId },
+      where: {
+        organizationId: run.organizationId,
+        facilityId: run.facilityId,
+        dataSource: { not: 'SIMULATED' },
+        recordedAt: { gte: new Date(Date.now() - 7 * 86400000) },
+      },
       orderBy: { recordedAt: 'desc' },
       take: 48,
     });
+    const hourlySamples = new Map();
+    for (const measurement of recentMeasurements) {
+      const hour = new Date(measurement.recordedAt).getUTCHours();
+      const sample = hourlySamples.get(hour) ?? { demand: 0, solar: 0, count: 0 };
+      sample.demand += Number(measurement.powerDemandKw || 0);
+      sample.solar += Number(measurement.renewableKw || 0);
+      sample.count += 1;
+      hourlySamples.set(hour, sample);
+    }
+    const measuredAverageDemand = recentMeasurements.length
+      ? recentMeasurements.reduce((sum, item) => sum + Number(item.powerDemandKw || 0), 0) / recentMeasurements.length
+      : 0;
+    const hourlySolar = Array.from({ length: 24 }, (_, hour) => {
+      const sample = hourlySamples.get(hour);
+      return sample?.count ? round2(sample.solar / sample.count) : 0;
+    });
+    const hasMeasuredSolar = hourlySolar.some((kw) => kw > 0);
+    const solarForHour = (hour) => solarCapacityKw > 0
+      ? Math.min(solarCapacityKw, hourlySolar[hour])
+      : hourlySolar[hour];
+    if ((latestForecast?.points?.length ?? 0) < 12 && recentMeasurements.length < 12) {
+      throw new Error(`Insufficient measured history: scenario analysis requires at least 12 readings in the last 7 days; found ${recentMeasurements.length}.`);
+    }
 
-    let demandSource = 'FACILITY_PROFILE';
-    const baseFacilityKw =
-      run.facility.estimatedBaseLoadKw ??
-      Math.max(60, (Number(run.facility.buildingAreaSqm || 2500) / 2500) * 125);
+    let demandSource;
     const hourlyDemand = new Array(24).fill(0);
 
     if (latestForecast?.points?.length >= 12) {
@@ -120,18 +140,14 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
         const pt = latestForecast.points[h % latestForecast.points.length];
         hourlyDemand[h] = round2(Number(pt.predictedDemandKw));
       }
-    } else if (recentMeasurements.length >= 4) {
+    } else if (recentMeasurements.length >= 12) {
       demandSource = 'RECENT_MEASUREMENTS';
-      const avgDemand =
-        recentMeasurements.reduce((s, m) => s + Number(m.powerDemandKw || 0), 0) /
-        recentMeasurements.length;
       for (let h = 0; h < 24; h += 1) {
-        hourlyDemand[h] = round2(avgDemand * defaultDemandFactor(h));
+        const sample = hourlySamples.get(h);
+        hourlyDemand[h] = sample?.count ? round2(sample.demand / sample.count) : round2(measuredAverageDemand);
       }
     } else {
-      for (let h = 0; h < 24; h += 1) {
-        hourlyDemand[h] = round2(baseFacilityKw * defaultDemandFactor(h));
-      }
+      throw new Error('Insufficient measured history to build a demand profile.');
     }
 
     const avgDemandKw = hourlyDemand.reduce((s, d) => s + d, 0) / 24;
@@ -145,7 +161,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
     // Estimate peak-hour net load so off-peak charging only buys energy it can discharge at higher rates
     let plannedPeakDischargeKwh = 0;
     for (let h = 0; h < 24; h += 1) {
-      const solarH = round2(solarCapacityKw * solarProfileFactor(h));
+      const solarH = solarForHour(h);
       const netH = Math.max(0, hourlyDemand[h] - solarH);
       if (isHourInPeak(h, inputs.peakStartHour, inputs.peakEndHour) || netH > peakTargetKw) {
         plannedPeakDischargeKwh += Math.min(batteryDischargeLimitKw, netH);
@@ -167,7 +183,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
 
     for (let hour = 0; hour < 24; hour += 1) {
       const demandKw = hourlyDemand[hour];
-      const solarKw = round2(solarCapacityKw * solarProfileFactor(hour));
+      const solarKw = solarForHour(hour);
       const rate = hourlyTariff(hour, inputs);
 
       const netDemandBeforeDispatch = Math.max(0, demandKw - solarKw);
@@ -232,7 +248,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       }
 
       const nextEnergyKwh = Math.min(maxEnergyKwh, Math.max(minEnergyKwh, currentEnergyKwh + batteryActionKw));
-      socPct = round2((nextEnergyKwh / batteryEnergyKwh) * 100);
+      socPct = batteryEnergyKwh > 0 ? round2((nextEnergyKwh / batteryEnergyKwh) * 100) : 0;
 
       const remainingLoadKw = Math.max(0, netDemandBeforeDispatch + batteryActionKw);
       let optGenKw = 0;
@@ -315,14 +331,14 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       {
         organizationId: run.organizationId,
         optimizationRunId: run.id,
-        category: solarCapacityKw > 0 ? 'RENEWABLE_SELF_CONSUMPTION' : 'GENERATOR_DISPATCH',
+        category: hasMeasuredSolar ? 'RENEWABLE_SELF_CONSUMPTION' : 'GENERATOR_DISPATCH',
         title:
-          solarCapacityKw > 0
-            ? `Prioritize ${solarCapacityKw} kW solar self-consumption`
+          hasMeasuredSolar
+            ? 'Review measured on-site renewable use'
             : `Restrict diesel generator to ${generatorHours} high-price/cap-overflow hours`,
         rationale:
-          solarCapacityKw > 0
-            ? `Solar generation supplies ${renewableUtilizationPct}% of daily facility load, with midday surplus stored in battery capacity rather than curtailed.`
+          hasMeasuredSolar
+            ? `Recorded on-site renewable generation contributes to ${renewableUtilizationPct}% of the modeled load in this scenario.`
             : `Generator dispatch is constrained to periods where grid import exceeds ${inputs.maxGridImportKw} kW or utility tariffs exceed $${inputs.generatorCostPerKwh}/kWh.`,
         estimatedSavingsUsd: round2(estimatedSavingsUsd * 0.15),
         peakImpactKw: round2(peakReductionKw * 0.35),
@@ -347,9 +363,15 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
           schedule,
           assumptions: {
             demandSource,
+            forecastOrigin: latestForecast?.origin ?? null,
             solarCapacityKw,
+            solarSource: 'RECENT_MEASUREMENTS_BY_HOUR',
             batteryPowerKw,
             batteryEnergyKwh,
+            batteryEnergySource: batteryPowerKw > 0 ? 'ASSET_METADATA' : null,
+            missingDemandHoursFilledWithOverallAverage: demandSource === 'RECENT_MEASUREMENTS'
+              ? Array.from({ length: 24 }, (_, hour) => hour).filter((hour) => !hourlySamples.has(hour))
+              : [],
             initialSocPct,
             generatorMaxKw,
             peakTargetKw: round2(peakTargetKw),
