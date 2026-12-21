@@ -162,9 +162,23 @@ test('NATURAL_GAS_GENERATOR & EQUIPMENT_LOAD asset creation succeeds and GET /op
       facilityId,
       name: 'Backup Gas Generator',
       assetType: 'NATURAL_GAS_GENERATOR',
+      status: 'WARNING',
       capacityKw: 120,
+      metadata: { fuelCapacityLitres: 100, fuelLevelLitres: 10, fuelRateLitresPerHour: 20 },
     });
     assert.equal(gasGenRes.status, 201, JSON.stringify(gasGenRes.body));
+
+    const refillRes = await consAgent.patch(`/api/v1/assets/${gasGenRes.body.data.asset.id}`).set('X-CSRF-Token', consCsrf).send({
+      facilityId,
+      name: 'Backup Gas Generator',
+      assetType: 'NATURAL_GAS_GENERATOR',
+      status: 'ONLINE',
+      capacityKw: 120,
+      metadata: { fuelCapacityLitres: 100, fuelLevelLitres: 100, fuelRateLitresPerHour: 20 },
+    });
+    assert.equal(refillRes.status, 200, JSON.stringify(refillRes.body));
+    assert.equal(refillRes.body.data.asset.status, 'ONLINE');
+    assert.equal(refillRes.body.data.asset.metadata.fuelLevelLitres, 100);
 
     const loadRes = await consAgent.post('/api/v1/assets').set('X-CSRF-Token', consCsrf).send({
       facilityId,
