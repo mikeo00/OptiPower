@@ -1,56 +1,103 @@
 # OptiPower
 
-OptiPower is a multi-tenant energy management platform. The repository starts as a modular monolith with a React/Vite web app, Express API, and PostgreSQL database.
+OptiPower is a web app for managing electricity supply and usage across facilities. It supports consumer organizations and electricity providers, with facility and asset inventories, monitoring, forecasts, optimization advice, alerts, and reports.
 
-## Prerequisites
+## Run the full app with Docker
 
-- Node.js 20 or newer
-- npm 10 or newer
-- Docker Desktop with Compose (for PostgreSQL)
+You need Docker Desktop with Docker Compose. From the repository root, run:
 
-## Development
+```bash
+docker compose up -d --build
+```
 
-1. Copy `apps/api/.env.example` to `apps/api/.env`.
-2. Install dependencies: `npm install`.
-3. Generate Prisma client: `npm run db:generate`.
-4. Start PostgreSQL: `docker compose up -d db`.
-5. Apply the initial schema: `npm run db:migrate -- --name init`.
-6. Start the API and web app: `npm run dev`.
+Open these local addresses:
 
-The web app is at http://localhost:5173, the API at http://localhost:4000, Swagger UI at http://localhost:4000/api/v1/docs, and the health checks at http://localhost:4000/api/v1/health and http://localhost:4000/api/v1/health/system.
+- Web app: <http://localhost:5173>
+- API health: <http://localhost:4000/api/v1/health>
+- API documentation: <http://localhost:4000/api/v1/docs>
+- RabbitMQ management: <http://localhost:15672>
 
-To run all services in containers (`web`, `api`, `worker`, `db`, `rabbitmq`), use `docker compose up -d --build`. The database data persists in the `postgres_data` volume.
+To check service status or logs:
 
-## Testing & Verification
+```bash
+docker compose ps
+docker compose logs -f api worker web
+```
 
-- Lint all workspaces: `npm run lint`
-- Build all workspaces: `npm run build`
-- Run backend & frontend tests: `npm test`
+To stop the services while preserving database data:
 
-## Structure
+```bash
+docker compose down
+```
 
-- `apps/web`: React frontend and Vite development server.
-- `apps/api`: Express API, Prisma schema, background worker (`src/worker.js`), OpenAPI specification (`src/docs/openapi.js`), and database client.
-- `docker-compose.yml`: Persistent PostgreSQL, RabbitMQ, API, background worker, and web services.
+PostgreSQL data is stored in the `postgres_data` Docker volume. `docker compose down -v` deletes that volume and its database contents; use it only when you intend to reset the local database.
 
-## Configuration
+## Run the web app and API without Docker
 
-See `apps/api/.env.example` for environment variables (`DATABASE_URL`, `ACCESS_TOKEN_SECRET`, `RABBITMQ_URL`, `EMAIL_WEBHOOK_URL`, `EMAIL_FROM`, `GLITCHTIP_DSN`). Never commit `.env` files or production credentials. API responses use `{ success, data }` on success and `{ success, error: { code, message } }` on failure.
+Install Node.js 20 or newer and npm, then install dependencies:
 
-## User guide
+```bash
+npm install
+```
 
-For a start-to-finish walkthrough of organization and facility setup, equipment records, the energy map, readings, dashboard, forecasting, and optimization, see [the Organization and Facility Manual](docs/organization-and-facility-user-manual.md).
+The API needs PostgreSQL and RabbitMQ. Start those services with Docker:
 
-## Milestone 0 — Foundation
+```bash
+docker compose up -d db rabbitmq
+```
 
-The repository has a React/Vite frontend, Express API, Prisma/PostgreSQL connection, structured logging, baseline security middleware, database-aware health endpoint, and a persistent local database volume.
+Create a local API environment file from [`apps/api/.env.example`](apps/api/.env.example), set its database and RabbitMQ URLs to the local services, then prepare Prisma and start the web app and API:
 
-## Milestone 1 — Application shell
+```bash
+npm run db:generate
+npm run db:migrate -- --name init
+npm run dev
+```
 
-The responsive workspace shell includes role-filtered navigation, breadcrumbs, organization and facility selectors, notification and profile panels, reusable UI primitives, and a Settings page. The organization/facility choices and role switcher are explicitly marked as previews. The role switcher only changes frontend navigation; server-side authentication and authorization are not implemented yet. Settings preferences are saved in the current browser and include profile details, time zone, interface density, and notification preferences.
+The development command starts the API and web app. It does not start the background worker. In a second terminal, run:
 
-Overview and workspace module routes are available from the sidebar. Product modules display an empty setup state until their planned milestones connect real data. The health indicator checks the API and database and offers a retry when unavailable. On narrow screens, the sidebar becomes a keyboard-accessible navigation drawer and retains organization and facility switching.
+```bash
+npm run worker -w @optipower/api
+```
 
-## Next milestone
+The worker saves modelled facility samples every ten minutes and handles scheduled background work. For a complete local setup, the Docker Compose command above starts the worker automatically.
 
-Milestone 2 adds authentication, organization membership, and backend-enforced role and tenant access.
+## What the app does
+
+- **Organizations and facilities:** Keep buildings, locations, facility types, operating schedules, and estimated load configuration together.
+- **Assets:** Record facility equipment such as solar panels, batteries, generators, grid connections, and equipment loads. Provider organizations can configure shared supply assets.
+- **Monitoring:** Shows a weather and inventory estimate alongside saved readings, source contributions, battery state, and alerts.
+- **Forecasting:** Projects future demand and supply from available configuration and saved data.
+- **Optimization:** Produces recommendations for review. Recommendations do not directly control electrical equipment.
+- **Providers:** Manage service areas, supply assets, connection requests, capacity, tariffs, and connected facilities.
+- **Reports and notifications:** Review saved operational information, alerts, and generated reports.
+
+## Important: modelled data versus real meters
+
+Unless a physical meter or another trusted telemetry source has been connected and is sending data, the values produced by the app are **modelled estimates**, not verified meter readings. The scheduled worker uses the facility configuration, assets, operating schedule, and weather information to create modelled samples. The app does not physically switch a facility on or off, dispatch a generator, or control a battery.
+
+Solar output is expected to fall to zero at night. If available supply cannot cover estimated demand, the model can show unserved demand and create an outage alert. Treat that as a planning signal until real device telemetry is connected.
+
+## Project layout
+
+```text
+apps/
+  api/       Express API, Prisma schema, and background worker
+  web/       React and Vite user interface
+docs/        User and facility setup manual
+docker-compose.yml
+```
+
+## Useful commands
+
+```bash
+npm run lint       # lint API and web workspaces
+npm run build      # build API and web workspaces
+npm test           # run API and web test suites
+```
+
+For detailed browser workflows and calculation checks, see [`TESTING_GUIDE.md`](TESTING_GUIDE.md). For a plain-language setup walkthrough, see the [Organization and Facility Manual](docs/organization-and-facility-user-manual.md).
+
+## Configuration and security
+
+Docker Compose includes local development credentials for the local database and RabbitMQ. They are not production credentials. For a deployed environment, set strong secrets and service credentials through the deployment environment, restrict network access, configure backups, and use HTTPS. Do not commit `.env` files, access tokens, or production credentials.
