@@ -36,6 +36,7 @@ export function SupportPage({ role, onNotify }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [replyBody, setReplyBody] = useState('');
   const [isInternalNote, setIsInternalNote] = useState(false);
+  const [creatingTicket, setCreatingTicket] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 
@@ -126,6 +127,8 @@ export function SupportPage({ role, onNotify }) {
 
   async function createTicket(event) {
     event.preventDefault();
+    if (creatingTicket) return;
+    setCreatingTicket(true);
     setError('');
     try {
       const res = await apiRequest('/support/tickets', {
@@ -157,6 +160,8 @@ export function SupportPage({ role, onNotify }) {
       await loadTickets();
     } catch (cause) {
       setError(cause.message || 'Unable to create ticket.');
+    } finally {
+      setCreatingTicket(false);
     }
   }
 
@@ -427,7 +432,7 @@ export function SupportPage({ role, onNotify }) {
           <TextInput label="Message" required value={ticketForm.initialMessage} onChange={(e) => setTicketForm({ ...ticketForm, initialMessage: e.target.value })} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary">Submit ticket</Button>
+            <Button type="submit" variant="primary" disabled={creatingTicket}>{creatingTicket ? 'Submitting…' : 'Submit ticket'}</Button>
           </div>
         </form>
       </Modal>

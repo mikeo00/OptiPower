@@ -12,6 +12,7 @@ export const alertsRouter = Router();
 const ALERT_CATEGORIES = [
   'HIGH_CONSUMPTION',
   'UNUSUAL_DEMAND',
+  'POWER_OUTAGE',
   'EQUIPMENT_FAILURE',
   'BATTERY_LOW_CHARGE',
   'GENERATOR_PROBLEM',
@@ -166,7 +167,7 @@ alertsRouter.patch(
     await recordAuditLog({
       organizationId: req.tenant.organizationId,
       userId: req.auth.userId,
-      action: 'ALERT_RESOLVED',
+      action: 'ALERT_READ',
       resourceType: 'Alert',
       resourceId: alert.id,
       req,
@@ -218,7 +219,7 @@ alertsRouter.patch(
     await recordAuditLog({
       organizationId: req.tenant.organizationId,
       userId: req.auth.userId,
-      action: 'ALERT_RESOLVED',
+      action: 'ALERT_ACKNOWLEDGED',
       resourceType: 'Alert',
       resourceId: alert.id,
       req,

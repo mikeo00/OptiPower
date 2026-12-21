@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
+import logo from '../assets/logo.png';
 import { Icon } from '../components/Icon.jsx';
 import { Badge, Button, Drawer, EmptyState, IconButton, Popover, Select, Skeleton } from '../components/ui/index.jsx';
 import { navSections, routeDetails } from '../lib/navigation.js';
@@ -117,7 +118,8 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
     const socket = io({ withCredentials: true, reconnection: true, reconnectionDelay: 2000 });
     socket.on('alert:created', loadInbox);
     socket.on('alert:updated', loadInbox);
-    return () => { cancelled = true; socket.disconnect(); };
+    const pollId = globalThis.setInterval(loadInbox, 30_000);
+    return () => { cancelled = true; globalThis.clearInterval(pollId); socket.disconnect(); };
   }, [organization?.id]);
 
   async function chooseOrganization(event) {
@@ -184,7 +186,7 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
 
 function SidebarContent({ role, organization, sections, onNavigate, onCloseSidebar, locale, t }) {
   return <div className="sidebar-inner">
-    <Link className="brand" to="/" onClick={onNavigate}><span className="brand-mark"><Icon name="bolt" size={18} strokeWidth={2.1} /></span><span>OptiPower</span></Link>
+    <Link className="brand" to="/" onClick={onNavigate}><img className="brand-image" src={logo} alt="" /><span>OptiPower</span></Link>
     {onCloseSidebar && <IconButton className="sidebar-close-button" label={t('Close navigation')} onClick={onCloseSidebar}><Icon name="close" size={16} /></IconButton>}
     <div className="sidebar-workspace"><span className="workspace-monogram">{initials(organization?.name)}</span><span><strong>{organization?.name ?? t('Organization')}</strong><small>{localeText(t, 'Organization workspace', 'مساحة عمل المؤسسة', locale)}</small></span></div>
     <nav className="side-nav" aria-label={localeText(t, 'Main navigation', 'القائمة الرئيسية', locale)}>

@@ -2,6 +2,7 @@ import { prisma } from '../lib/prisma.js';
 import { logger } from '../lib/logger.js';
 import { broadcastOrgEvent } from '../lib/realtime.js';
 import { parseTariffRate } from './forecastingEngine.js';
+import { measurementSourceKwh } from './sourceAttribution.js';
 
 function round2(v) {
   return Math.round(v * 100) / 100;
@@ -56,6 +57,7 @@ export async function executeReportJob(reportId, { app } = {}) {
       const runs = await prisma.forecastRun.findMany({
         where: {
           organizationId: report.organizationId,
+          origin: { not: 'SIMULATED' },
           ...(report.facilityId ? { facilityId: report.facilityId } : {}),
           createdAt: { gte: report.startDate, lte: report.endDate },
         },
@@ -86,7 +88,7 @@ export async function executeReportJob(reportId, { app } = {}) {
         totalForecastedCostUsd: round2(runs.reduce((s, r) => s + Number(r.forecastedCostUsd || 0), 0)),
       };
     } else if (report.reportType === 'OPTIMIZATION') {
-      const runs = await prisma.optimizationRun.findMany({
+      const allRuns = await prisma.optimizationRun.findMany({
         where: {
           organizationId: report.organizationId,
           ...(report.facilityId ? { facilityId: report.facilityId } : {}),
@@ -94,8 +96,9 @@ export async function executeReportJob(reportId, { app } = {}) {
         },
         include: { facility: { select: { name: true } } },
         orderBy: { createdAt: 'desc' },
-        take: 50,
+        take: 100,
       });
+      const runs = allRuns.filter((r) => r.assumptions?.simulationMode !== true).slice(0, 50);
 
       columns = ['Facility', 'Scenario', 'Objective', 'Baseline USD', 'Optimized USD', 'Savings USD', 'Peak Reduction kW'];
       rows = runs.map((r) => ({
@@ -127,6 +130,12 @@ export async function executeReportJob(reportId, { app } = {}) {
           tariff: parseTariffRate(f.energyTariff),
           kwh: 0,
           renewableKwh: 0,
+          batteryKwh: 0,
+          generatorKwh: 0,
+          gridImportKwh: 0,
+          unattributedKwh: 0,
+          gridCostUsd: 0,
+          gridCostComplete: true,
           peakKw: 0,
           count: 0,
         });
@@ -135,29 +144,43 @@ export async function executeReportJob(reportId, { app } = {}) {
         const entry = byFacility.get(m.facilityId);
         if (!entry) continue;
         entry.kwh += Number(m.consumptionKwh || 0);
-        entry.renewableKwh += Number(m.renewableKw || 0) * 0.25;
-        entry.peakKw = Math.max(entry.peakKw, Number(m.powerDemandKw || 0));
+        const sources = measurementSourceKwh(m);
+        entry.renewableKwh += sources.solarKwh;
+        entry.batteryKwh += sources.batteryKwh;
+        entry.generatorKwh += sources.generatorKwh;
+        entry.gridImportKwh += sources.gridKwh;
+        entry.unattributedKwh += sources.unattributedKwh;
+        if (m.sourceBreakdownComplete && entry.tariff != null) entry.gridCostUsd += sources.gridKwh * entry.tariff;
+        else entry.gridCostComplete = false;
+        entry.peakKw = Math.max(entry.peakKw, Number(m.powerDemandKw || 0) + Number(m.unservedKw || 0));
         entry.count += 1;
       }
 
-      columns = ['Facility', 'Measurements', 'Consumption kWh', 'Est Cost USD', 'Peak Demand kW', 'Carbon kgCO2e'];
+      columns = ['Facility', 'Measurements', 'Consumption kWh', 'Solar kWh', 'Battery kWh', 'Generator kWh', 'Grid kWh', 'Unallocated kWh', 'Est Grid Cost USD', 'Peak Demand kW', 'Carbon kgCO2e'];
       rows = [...byFacility.values()].map((e) => ({
         Facility: e.facility,
         Measurements: e.count,
         'Consumption kWh': round2(e.kwh),
-        'Est Cost USD': round2(e.kwh * e.tariff),
+        'Solar kWh': round2(e.renewableKwh),
+        'Battery kWh': round2(e.batteryKwh),
+        'Generator kWh': round2(e.generatorKwh),
+        'Grid kWh': round2(e.gridImportKwh),
+        'Unallocated kWh': round2(e.unattributedKwh),
+        'Est Grid Cost USD': e.gridCostComplete ? round2(e.gridCostUsd) : 'N/A',
         'Peak Demand kW': round2(e.peakKw),
-        'Carbon kgCO2e': round2(Math.max(0, e.kwh - e.renewableKwh) * 0.385),
+        'Carbon kgCO2e': e.gridCostComplete ? round2(e.gridImportKwh * 0.41) : 'N/A',
       }));
       chartData = rows.map((r) => ({
         label: r.Facility,
         value: r['Consumption kWh'],
-        secondary: r['Est Cost USD'],
+        secondary: r['Est Grid Cost USD'] === 'N/A' ? null : r['Est Grid Cost USD'],
       }));
       summary = {
         facilitiesCompared: rows.length,
         totalConsumptionKwh: round2(rows.reduce((s, r) => s + r['Consumption kWh'], 0)),
-        totalCostUsd: round2(rows.reduce((s, r) => s + r['Est Cost USD'], 0)),
+        totalGridCostUsd: rows.every((r) => r['Est Grid Cost USD'] !== 'N/A')
+          ? round2(rows.reduce((s, r) => s + r['Est Grid Cost USD'], 0))
+          : null,
       };
     } else {
       // ENERGY_CONSUMPTION, ENERGY_COST, RENEWABLE_ENERGY, CARBON_EMISSIONS aggregated by day
@@ -170,31 +193,42 @@ export async function executeReportJob(reportId, { app } = {}) {
           day,
           consumptionKwh: 0,
           costUsd: 0,
+          gridCostComplete: true,
           renewableKwh: 0,
           gridImportKwh: 0,
+          batteryKwh: 0,
+          generatorKwh: 0,
+          unattributedKwh: 0,
           carbonKg: 0,
           peakKw: 0,
         };
         const kwh = Number(m.consumptionKwh || 0);
-        const renKwh = Number(m.renewableKw || 0) * 0.25;
-        const gridKwh = Math.max(0, kwh - renKwh);
+        const sources = measurementSourceKwh(m);
         entry.consumptionKwh += kwh;
-        entry.costUsd += kwh * tariff;
-        entry.renewableKwh += renKwh;
-        entry.gridImportKwh += gridKwh;
-        entry.carbonKg += gridKwh * 0.385;
-        entry.peakKw = Math.max(entry.peakKw, Number(m.powerDemandKw || 0));
+        if (m.sourceBreakdownComplete && tariff != null) entry.costUsd += sources.gridKwh * tariff;
+        else entry.gridCostComplete = false;
+        entry.renewableKwh += sources.solarKwh;
+        entry.batteryKwh += sources.batteryKwh;
+        entry.generatorKwh += sources.generatorKwh;
+        entry.gridImportKwh += sources.gridKwh;
+        entry.unattributedKwh += sources.unattributedKwh;
+        if (m.sourceBreakdownComplete) entry.carbonKg += sources.gridKwh * 0.41;
+        entry.peakKw = Math.max(entry.peakKw, Number(m.powerDemandKw || 0) + Number(m.unservedKw || 0));
         byDay.set(day, entry);
       }
 
       const days = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
-      columns = ['Date', 'Consumption kWh', 'Est Cost USD', 'Renewable kWh', 'Carbon kgCO2e', 'Peak kW'];
+      columns = ['Date', 'Consumption kWh', 'Solar kWh', 'Battery kWh', 'Generator kWh', 'Grid kWh', 'Unallocated kWh', 'Est Grid Cost USD', 'Carbon kgCO2e', 'Peak kW'];
       rows = days.map((d) => ({
         Date: d.day,
         'Consumption kWh': round2(d.consumptionKwh),
-        'Est Cost USD': round2(d.costUsd),
-        'Renewable kWh': round2(d.renewableKwh),
-        'Carbon kgCO2e': round2(d.carbonKg),
+        'Solar kWh': round2(d.renewableKwh),
+        'Battery kWh': round2(d.batteryKwh),
+        'Generator kWh': round2(d.generatorKwh),
+        'Grid kWh': round2(d.gridImportKwh),
+        'Unallocated kWh': round2(d.unattributedKwh),
+        'Est Grid Cost USD': d.gridCostComplete ? round2(d.costUsd) : 'N/A',
+        'Carbon kgCO2e': d.gridCostComplete ? round2(d.carbonKg) : 'N/A',
         'Peak kW': round2(d.peakKw),
       }));
 
@@ -202,7 +236,7 @@ export async function executeReportJob(reportId, { app } = {}) {
         label: d.day,
         value:
           report.reportType === 'ENERGY_COST'
-            ? round2(d.costUsd)
+                ? (d.gridCostComplete ? round2(d.costUsd) : 0)
             : report.reportType === 'RENEWABLE_ENERGY'
               ? round2(d.renewableKwh)
               : report.reportType === 'CARBON_EMISSIONS'

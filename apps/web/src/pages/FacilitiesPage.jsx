@@ -92,7 +92,8 @@ function estimateZoneKw(type, z) {
       (Number(z.guestRooms || 0) * (Number(z.occupancyPct ?? 75) / 100) * Number(z.kwPerRoom ?? 2.2) +
         Number(z.kitchenKw || 0) +
         Number(z.loungeKw || 0) +
-        Number(z.laundryChillerKw || 0)) * 100
+        Number(z.laundryChillerKw || 0) +
+        Number(z.hvacKw || 0)) * 100
     ) / 100;
   }
   return Math.round(
@@ -180,15 +181,15 @@ export function FacilitiesPage({ role, onNotify }) {
       setMembers(memberData.members ?? []);
       setProviders(provData.providers ?? []);
       setInvoices(invData.invoices ?? []);
-      if (facData.facilities?.length && !selectedMapFacility) {
-        setSelectedMapFacility(facData.facilities[0]);
+      if (facData.facilities?.length) {
+        setSelectedMapFacility((prev) => prev ?? facData.facilities[0]);
       }
     } catch (cause) {
       setError(cause.message || 'Unable to load facilities.');
     } finally {
       setLoading(false);
     }
-  }, [search, typeFilter, sortBy, order, selectedMapFacility]);
+  }, [search, typeFilter, sortBy, order]);
 
   useEffect(() => {
     loadFacilities();

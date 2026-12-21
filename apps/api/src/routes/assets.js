@@ -3,10 +3,12 @@ import { z } from 'zod';
 import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+import { createAlert } from '../services/alertService.js';
 
 export const assetsRouter = Router();
 
 const ASSET_TYPES = [
+  'EQUIPMENT_LOAD',
   'GRID_CONNECTION',
   'SOLAR_PANELS',
   'BATTERY_STORAGE',
@@ -24,10 +26,15 @@ const assetBodySchema = z.object({
   name: z.string().trim().min(2).max(120),
   assetType: z.enum(ASSET_TYPES),
   status: z.enum(ASSET_STATUSES).optional().default('ONLINE'),
-  capacityKw: z.coerce.number().nonnegative().max(1_000_000),
+  capacityKw: z.coerce.number().nonnegative().max(1_000_000).optional(),
+  panelCount: z.coerce.number().int().positive().max(100_000).optional(),
+  panelRatingKw: z.coerce.number().refine((value) => [0.55, 0.61, 0.73].includes(value)).optional(),
   currentPowerKw: z.coerce.number().min(-1_000_000).max(1_000_000).optional().default(0),
   batteryChargePct: z.coerce.number().min(0).max(100).nullable().optional(),
   metadata: z.record(z.any()).nullable().optional(),
+}).refine((data) => data.assetType !== 'SOLAR_PANELS' || (data.panelCount != null && data.panelRatingKw != null), {
+  message: 'Solar panels need a panel count and module rating',
+  path: ['panelCount'],
 });
 
 const diagramSchema = z.object({
@@ -92,7 +99,11 @@ assetsRouter.post(
     const asset = await prisma.energyAsset.create({
       data: {
         organizationId: req.tenant.organizationId,
-        ...parsed.data,
+        ...Object.fromEntries(Object.entries(parsed.data).filter(([key]) => !['panelCount', 'panelRatingKw'].includes(key))),
+        ...(parsed.data.assetType === 'SOLAR_PANELS' ? {
+          capacityKw: parsed.data.panelCount * parsed.data.panelRatingKw,
+          metadata: { ...(parsed.data.metadata ?? {}), panelCount: parsed.data.panelCount, panelRatingKw: parsed.data.panelRatingKw },
+        } : {}),
         batteryChargePct:
           parsed.data.assetType === 'BATTERY_STORAGE'
             ? parsed.data.batteryChargePct ?? 75
@@ -222,7 +233,7 @@ assetsRouter.patch(
 
     const existing = await prisma.energyAsset.findFirst({
       where: { id: req.params.assetId, organizationId: req.tenant.organizationId },
-      select: { id: true },
+      select: { id: true, assetType: true, status: true, metadata: true, capacityKw: true },
     });
     if (!existing) throw httpError(404, 'ASSET_NOT_FOUND', 'Energy asset not found');
 
@@ -234,11 +245,37 @@ assetsRouter.patch(
       if (!targetFacility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Target facility not found');
     }
 
+    const updateData = Object.fromEntries(Object.entries(parsed.data).filter(([key]) => !['panelCount', 'panelRatingKw'].includes(key)));
+    const updatedType = parsed.data.assetType ?? existing.assetType;
+    if (updatedType === 'SOLAR_PANELS') {
+      const panelCount = parsed.data.panelCount ?? existing.metadata?.panelCount;
+      const panelRatingKw = parsed.data.panelRatingKw ?? existing.metadata?.panelRatingKw;
+      if (!(Number(panelCount) > 0) || ![0.55, 0.61, 0.73].includes(Number(panelRatingKw))) {
+        throw httpError(400, 'SOLAR_CONFIGURATION_REQUIRED', 'Enter the number of panels and select a supported panel rating');
+      }
+      updateData.capacityKw = Number(panelCount) * Number(panelRatingKw);
+      updateData.metadata = { ...(existing.metadata ?? {}), ...(parsed.data.metadata ?? {}), panelCount: Number(panelCount), panelRatingKw: Number(panelRatingKw) };
+    }
+
     const asset = await prisma.energyAsset.update({
       where: { id: existing.id },
-      data: parsed.data,
+      data: updateData,
       include: { facility: { select: { id: true, name: true } } },
     });
+
+    if (parsed.data.status === 'FAULT' && existing.status !== 'FAULT') {
+      await createAlert({
+        organizationId: req.tenant.organizationId,
+        facilityId: asset.facilityId,
+        assetId: asset.id,
+        category: 'EQUIPMENT_FAILURE',
+        severity: 'CRITICAL',
+        title: `${asset.name} marked as faulty`,
+        message: 'A technician or manager marked this asset as faulty. Check it before relying on it for power.',
+        createdById: req.auth.userId,
+        app: req.app,
+      });
+    }
 
     res.json({ success: true, data: { asset } });
   })

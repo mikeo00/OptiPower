@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '../Icon.jsx';
 import { useLocale } from '../../lib/LocaleContext.jsx';
+export { LocaleProvider } from '../../lib/LocaleContext.jsx';
 
 export function Button({ children, variant = 'secondary', size = 'md', className = '', ...props }) {
   const { t } = useLocale();

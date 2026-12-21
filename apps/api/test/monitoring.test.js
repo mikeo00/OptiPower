@@ -102,26 +102,29 @@ test('monitoring measurements, simulated data tagging, anomaly detection, discon
         voltageV: 230,
         currentA: 173,
         renewableKw: 35,
-        gridImportKw: 85,
       });
     assert.equal(normal.status, 201);
     assert.equal(normal.body.data.measurement.isAnomaly, false);
+    assert.equal(normal.body.data.measurement.gridImportKw, 0);
+    assert.equal(normal.body.data.measurement.sourceBreakdownComplete, false);
 
     // Simulate spike -> tagged SIMULATED + anomaly detected
     const spike = await owner
       .post('/api/v1/monitoring/simulate')
       .set('X-CSRF-Token', csrfA)
       .send({ facilityId, spike: true });
-    assert.equal(spike.status, 201);
+    assert.equal(spike.status, 201, JSON.stringify(spike.body));
     assert.equal(spike.body.data.measurement.dataSource, 'SIMULATED');
     assert.equal(spike.body.data.measurement.isAnomaly, true);
+    assert.equal(spike.body.data.measurement.gridImportKw, 0);
+    assert.ok(spike.body.data.unservedKw > 0);
 
     // Query overview
     const overview = await owner.get(`/api/v1/monitoring/overview?facilityId=${facilityId}&range=24h`);
     assert.equal(overview.status, 200);
-    assert.equal(overview.body.data.live.measurementCount, 2);
+    assert.equal(overview.body.data.live.measurementCount, 1);
     assert.equal(overview.body.data.live.hasSimulatedData, true);
-    assert.equal(overview.body.data.anomalies.length, 1);
+    assert.equal(overview.body.data.anomalies.length, 0);
 
     // Cross-tenant isolation: Org B sees 0 measurements
     const outsiderOverview = await outsider.get('/api/v1/monitoring/overview?range=24h');

@@ -5,7 +5,7 @@ import { prisma } from '../lib/prisma.js';
 import { broadcastMeasurement } from '../lib/realtime.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { detectAnomaly, telemetryProviders } from '../services/telemetryProviders.js';
-import { createAlert } from '../services/alertService.js';
+import { createAlert, createPowerOutageAlert } from '../services/alertService.js';
 import { env } from '../config/env.js';
 import { getFacilityScheduleState } from '../services/facilityEstimateService.js';
 
@@ -20,10 +20,16 @@ const recordSchema = z.object({
   voltageV: z.coerce.number().nonnegative().max(100_000).nullable().optional(),
   currentA: z.coerce.number().nonnegative().max(100_000).nullable().optional(),
   renewableKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
+  solarUsedKw: z.coerce.number().nonnegative().max(1_000_000).optional(),
   generatorKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
+  batteryDischargeKw: z.coerce.number().nonnegative().max(1_000_000).optional(),
+  sourceBreakdownComplete: z.boolean().optional().default(false),
   batterySocPct: z.coerce.number().min(0).max(100).nullable().optional(),
   gridImportKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
   gridExportKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
+}).refine((data) => !data.sourceBreakdownComplete || (data.solarUsedKw != null && data.batteryDischargeKw != null), {
+  message: 'Complete source data needs solar used and battery discharge values',
+  path: ['sourceBreakdownComplete'],
 });
 
 const simulateSchema = z.object({
@@ -159,7 +165,11 @@ monitoringRouter.post(
 
     const facility = await prisma.facility.findFirst({
       where: { id: parsed.data.facilityId, organizationId: req.tenant.organizationId },
-      select: { id: true, buildingAreaSqm: true, timeZone: true, operatingSchedule: true },
+      select: {
+        id: true, buildingAreaSqm: true, timeZone: true, operatingSchedule: true,
+        providerConnectionStatus: true,
+        provider: { select: { supplyAssets: true } },
+      },
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
@@ -173,8 +183,12 @@ monitoringRouter.post(
 
     const inventory = await prisma.energyAsset.findMany({
       where: { facilityId: facility.id, organizationId: req.tenant.organizationId, status: { in: ['ONLINE', 'WARNING', 'STANDBY'] } },
-      select: { assetType: true, capacityKw: true, batteryChargePct: true, metadata: true },
+      select: { assetType: true, status: true, capacityKw: true, batteryChargePct: true, metadata: true },
     });
+    const providerInventory = facility.providerConnectionStatus === 'APPROVED' && Array.isArray(facility.provider?.supplyAssets)
+      ? facility.provider.supplyAssets
+      : [];
+    const availableSupply = [...inventory, ...providerInventory];
     const recordedAt = parsed.data.recordedAt ?? new Date();
     const facilityClock = getFacilityClock(recordedAt, facility.timeZone);
     const facilitySchedule = getFacilityScheduleState(facility.operatingSchedule, recordedAt, facility.timeZone);
@@ -186,18 +200,23 @@ monitoringRouter.post(
       const activity = 0.35 + 0.65 * Math.max(0, Math.sin((localHour - 6) / 12 * Math.PI));
       return sum + Math.max(0, asset.capacityKw) * activity * (hours / 24);
     }, 0);
-    const batteries = inventory.filter((asset) => asset.assetType === 'BATTERY_STORAGE');
+    const batteries = availableSupply.filter((asset) => asset.assetType === 'BATTERY_STORAGE' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status));
     const batteryEnergyKwh = batteries.reduce((sum, asset) => {
       const metadata = asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {};
       return sum + Math.max(0, Number(metadata.energyCapacityKwh || 0));
     }, 0);
+    const batteryCapacityKwh = batteryEnergyKwh;
     const batteryPowerKw = batteries.reduce((sum, asset) => sum + Math.max(0, asset.capacityKw), 0);
-    const batteryInitialSocPct = parsed.data.controls.batterySocPct ?? (batteries.length ? batteries.reduce((sum, asset) => sum + Number(asset.batteryChargePct || 0), 0) / batteries.length : null);
+    const batteryInitialSocPct = parsed.data.controls.batterySocPct ?? (batteryCapacityKwh > 0
+      ? batteries.reduce((sum, asset) => sum + Number(asset.metadata?.energyCapacityKwh || 0) * Number(asset.batteryChargePct || 0), 0) / batteryCapacityKwh
+      : null);
+    const baselineKw = loads.length ? Math.max(10, estimatedLoadKw * 1.8) : Math.max(80, Math.round((facility.buildingAreaSqm / 2500) * 140));
     const generated = telemetryProviders.SIMULATED.generate({
       facilityAreaSqm: facility.buildingAreaSqm,
       spike: parsed.data.spike,
+      minSpikeKw: parsed.data.spike ? Math.ceil(Math.max(50, baselineKw) * 1.55) : 0,
       estimatedLoadKw: facilitySchedule.open ? (loads.length ? estimatedLoadKw : null) : 0,
-      supply: inventory,
+      supply: availableSupply,
       hour: facilityClock.hour,
       dayOfYear: facilityClock.dayOfYear,
       minute: facilityClock.minute,
@@ -205,21 +224,28 @@ monitoringRouter.post(
       daylightHoursOverride: parsed.data.controls.daylightHours,
       extraLoadKw: (parsed.data.controls.lightingEnabled ? parsed.data.controls.lightingKw : 0) + (parsed.data.controls.hvacEnabled ? parsed.data.controls.hvacKw : 0),
       generatorEnabled: parsed.data.controls.generatorEnabled,
+      gridAvailable: availableSupply.some((asset) =>
+        asset.assetType === 'GRID_CONNECTION' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status)),
       batteryEnergyKwh,
       batteryPowerKw,
       batterySocPct: batteryInitialSocPct,
-      intervalHours: parsed.data.controls.intervalMinutes / 60,
+      intervalHours: Number(parsed.data.controls.intervalMinutes ?? 15) / 60,
     });
-    const baselineKw = loads.length ? Math.max(10, estimatedLoadKw * 1.8) : Math.max(80, Math.round((facility.buildingAreaSqm / 2500) * 140));
     const anomaly = detectAnomaly(generated, baselineKw);
 
+    const { unservedKw, ...measurementValues } = generated;
+    const servedDemandKw = Math.max(0, Number(generated.powerDemandKw || 0) - Number(unservedKw || 0));
     const measurement = await prisma.energyMeasurement.create({
       data: {
-        organizationId: req.tenant.organizationId,
-        facilityId: facility.id,
-        assetId: parsed.data.assetId ?? null,
+        organization: { connect: { id: req.tenant.organizationId } },
+        facility: { connect: { id: facility.id } },
+        ...(parsed.data.assetId ? { asset: { connect: { id: parsed.data.assetId } } } : {}),
         recordedAt,
-        ...generated,
+        ...measurementValues,
+        powerDemandKw: servedDemandKw,
+        currentA: servedDemandKw > 0 ? Math.round((servedDemandKw * 1000) / 400 / 1.732) : 0,
+        unservedKw,
+        sourceBreakdownComplete: true,
         ...anomaly,
       },
       include: {
@@ -229,7 +255,18 @@ monitoringRouter.post(
     });
 
     broadcastMeasurement(req.app, req.tenant.organizationId, measurement);
-    res.status(201).json({ success: true, data: { measurement } });
+    if (unservedKw > 0.5) {
+      await createPowerOutageAlert({
+        organizationId: req.tenant.organizationId,
+        facilityId: facility.id,
+        demandKw: generated.powerDemandKw,
+        unservedKw,
+        recordedAt,
+        createdById: req.auth.userId,
+        app: req.app,
+      });
+    }
+    res.status(201).json({ success: true, data: { measurement, unservedKw, requestedDemandKw: generated.powerDemandKw } });
   })
 );
 
@@ -272,10 +309,10 @@ monitoringRouter.get(
       where: { facilityId: { in: facilityId !== 'all' ? [facilityId] : facilityIds }, dataSource: 'MODELLED' },
       _sum: { consumptionKwh: true },
     });
-    const [measurements, assets, simulatedExcludedCount, meterCounter] = await Promise.all([
+    const [rawMeasurements, assets, simulatedExcludedCount, meterCounter] = await Promise.all([
       prisma.energyMeasurement.findMany({
         where,
-        orderBy: { recordedAt: 'asc' },
+        orderBy: { recordedAt: 'desc' },
         take: 250,
         include: {
           facility: { select: { id: true, name: true } },
@@ -292,16 +329,29 @@ monitoringRouter.get(
       simulatedExcludedCountPromise,
       meterCounterPromise,
     ]);
+    const measurements = rawMeasurements.reverse();
 
     const latest = measurements.at(-1) ?? null;
+    const activePowerAlert = await prisma.alert.findFirst({
+      where: {
+        facilityId: { in: facilityId !== 'all' ? [facilityId] : facilityIds },
+        category: 'POWER_OUTAGE',
+        status: { in: ['OPEN', 'ACKNOWLEDGED'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, title: true, status: true, severity: true, createdAt: true },
+    });
     const totalConsumptionKwh =
       Math.round(measurements.reduce((sum, m) => sum + m.consumptionKwh, 0) * 100) / 100;
     const avgDemandKw =
       measurements.length > 0
         ? Math.round(
-            (measurements.reduce((sum, m) => sum + m.powerDemandKw, 0) / measurements.length) * 10
+            (measurements.reduce((sum, m) => sum + m.powerDemandKw + Number(m.unservedKw || 0), 0) / measurements.length) * 10
           ) / 10
         : 0;
+    const latestServedKw = latest ? Number(latest.powerDemandKw || 0) : null;
+    const latestUnservedKw = latest ? Number(latest.unservedKw || 0) : null;
+    const latestRequestedKw = latest ? latestServedKw + latestUnservedKw : null;
     const totalRenewableKw = measurements.length
       ? measurements.reduce((sum, m) => sum + m.renewableKw, 0) / measurements.length
       : 0;
@@ -320,7 +370,7 @@ monitoringRouter.get(
       const entry = byFacility.get(m.facilityId);
       if (entry) {
         entry.consumptionKwh = Math.round((entry.consumptionKwh + m.consumptionKwh) * 100) / 100;
-        entry.peakKw = Math.max(entry.peakKw, m.powerDemandKw);
+        entry.peakKw = Math.max(entry.peakKw, m.powerDemandKw + Number(m.unservedKw || 0));
       }
     }
 
@@ -333,13 +383,24 @@ monitoringRouter.get(
         assets,
         workspaceKind: org?.kind ?? 'ORGANIZATION',
         live: {
-          latest,
+          latest: latest ? {
+            ...latest,
+            servedDemandKw: latestServedKw,
+            requestedDemandKw: latestRequestedKw,
+          } : null,
+          powerState: latestUnservedKw > 0.5
+            ? latestServedKw <= 0.5 ? 'POWER_UNAVAILABLE' : 'PARTIAL_SUPPLY'
+            : latest ? 'SUPPLY_COVERS_DEMAND' : 'NO_SAVED_SAMPLE',
+          latestRequestedDemandKw: latestRequestedKw,
+          latestServedDemandKw: latestServedKw,
+          latestUnservedKw,
+          activePowerAlert,
           totalConsumptionKwh,
           avgDemandKw,
           totalRenewableKw: Math.round(totalRenewableKw * 10) / 10,
           totalGridImportKw: Math.round(totalGridImportKw * 10) / 10,
           totalGeneratorKw: Math.round(totalGeneratorKw * 10) / 10,
-          hasSimulatedData: false,
+          hasSimulatedData: simulatedExcludedCount > 0,
           simulatedExcludedCount,
           measurementCount: measurements.length,
           meterCounterKwh: Math.round(Number(meterCounter._sum.consumptionKwh || 0) * 1000) / 1000,
@@ -348,10 +409,19 @@ monitoringRouter.get(
           id: m.id,
           label: new Date(m.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           powerDemandKw: m.powerDemandKw,
+          servedDemandKw: m.powerDemandKw,
+          requestedDemandKw: m.powerDemandKw + Number(m.unservedKw || 0),
           consumptionKwh: m.consumptionKwh,
           renewableKw: m.renewableKw,
+          solarUsedKw: m.solarUsedKw,
           generatorKw: m.generatorKw,
+          batteryDischargeKw: m.batteryDischargeKw,
           gridImportKw: m.gridImportKw,
+          unservedKw: m.unservedKw,
+          sourceBreakdownComplete: m.sourceBreakdownComplete,
+          sourceUnknownKw: m.sourceBreakdownComplete
+            ? Math.max(0, m.powerDemandKw - Number(m.solarUsedKw || 0) - Number(m.batteryDischargeKw || 0) - m.generatorKw - m.gridImportKw)
+            : m.powerDemandKw,
           gridExportKw: m.gridExportKw,
           batterySocPct: m.batterySocPct,
           dataSource: m.dataSource,

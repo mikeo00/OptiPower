@@ -42,27 +42,37 @@ const STATUS_TONE = {
   PENDING: 'warning',
   APPROVED: 'success',
   REJECTED: 'danger',
+  AWAITING_REVIEW: 'warning',
+  NEEDS_WORK: 'danger',
+};
+
+const STATUS_LABEL = {
+  PENDING: 'TO DO',
+  AWAITING_REVIEW: 'WAITING FOR MANAGER',
+  NEEDS_WORK: 'CHANGES REQUESTED',
+  COMPLETED: 'APPROVED',
 };
 
 const DEFAULT_CONFIG = {
   name: '24h Dispatch Optimization',
   objective: 'BALANCED',
-  offPeakRate: '0.09',
-  shoulderRate: '0.15',
-  peakRate: '0.26',
+  offPeakRate: '',
+  shoulderRate: '',
+  peakRate: '',
   peakStartHour: '16',
   peakEndHour: '21',
   maxGridImportKw: '220',
   minBatterySocPct: '15',
   maxBatterySocPct: '95',
   allowGenerator: true,
-  generatorCostPerKwh: '0.32',
+  generatorCostPerKwh: '',
 };
 
 export function OptimizationPage({ role, onNotify }) {
   const { t } = useLocale();
   const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canManage = role === 'owner' || role === 'manager';
+  const isTechnician = role === 'technician';
 
   const [facilityId, setFacilityId] = useState(() => new globalThis.URLSearchParams(window.location.search).get('facilityId') || 'all');
   const [data, setData] = useState(null);
@@ -71,6 +81,8 @@ export function OptimizationPage({ role, onNotify }) {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [reviewingId, setReviewingId] = useState('');
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [reviewNote, setReviewNote] = useState('');
   const [configOpen, setConfigOpen] = useState(false);
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [error, setError] = useState('');
@@ -132,7 +144,9 @@ export function OptimizationPage({ role, onNotify }) {
 
   async function triggerOptimization(event) {
     event?.preventDefault();
-    const targetFacilityId = facilityId !== 'all' ? facilityId : data?.facilities?.[0]?.id;
+    const targetFacilityId = facilityId !== 'all'
+      ? facilityId
+      : data?.facilities?.find((facility) => facility.canOptimize)?.id;
     if (!targetFacilityId) return;
     setSubmitting(true);
     setError('');
@@ -143,16 +157,16 @@ export function OptimizationPage({ role, onNotify }) {
           facilityId: targetFacilityId,
           name: config.name,
           objective: config.objective,
-          offPeakRate: Number(config.offPeakRate),
-          shoulderRate: Number(config.shoulderRate),
-          peakRate: Number(config.peakRate),
+          offPeakRate: config.offPeakRate === '' ? undefined : Number(config.offPeakRate),
+          shoulderRate: config.shoulderRate === '' ? undefined : Number(config.shoulderRate),
+          peakRate: config.peakRate === '' ? undefined : Number(config.peakRate),
           peakStartHour: Number(config.peakStartHour),
           peakEndHour: Number(config.peakEndHour),
           maxGridImportKw: Number(config.maxGridImportKw),
           minBatterySocPct: Number(config.minBatterySocPct),
           maxBatterySocPct: Number(config.maxBatterySocPct),
           allowGenerator: config.allowGenerator,
-          generatorCostPerKwh: Number(config.generatorCostPerKwh),
+          generatorCostPerKwh: config.generatorCostPerKwh === '' ? undefined : Number(config.generatorCostPerKwh),
         },
       });
       setSelectedRunId(res.run.id);
@@ -166,14 +180,30 @@ export function OptimizationPage({ role, onNotify }) {
     }
   }
 
-  async function reviewRecommendation(recommendationId, status) {
+  function openReview(recommendationId, status) {
+    setReviewNote('');
+    setReviewTarget({ recommendationId, status });
+  }
+
+  async function reviewRecommendation(event) {
+    event.preventDefault();
+    if (!reviewTarget) return;
+    const { recommendationId, status } = reviewTarget;
     setReviewingId(recommendationId);
     try {
       await apiRequest(`/optimization/recommendations/${recommendationId}`, {
         method: 'PATCH',
-        body: { status },
+        body: { status, reviewNote: reviewNote.trim() },
       });
-      onNotify?.(`Recommendation ${status.toLowerCase()}.`);
+      const message = status === 'AWAITING_REVIEW'
+        ? 'Work submitted for manager review.'
+        : status === 'COMPLETED'
+          ? 'Work approved.'
+          : status === 'NEEDS_WORK'
+            ? 'Work returned to the technician.'
+            : 'Recommendation dismissed.';
+      onNotify?.(message);
+      setReviewTarget(null);
       await loadOptimization();
     } catch (cause) {
       setError(cause.message || 'Unable to update recommendation status.');
@@ -184,8 +214,19 @@ export function OptimizationPage({ role, onNotify }) {
 
   const facilityOptions = [
     { value: 'all', label: 'All facilities' },
-    ...(data?.facilities ?? []).map((f) => ({ value: f.id, label: f.name })),
+    ...(data?.facilities ?? []).map((f) => ({ value: f.id, label: f.canOptimize ? f.name : `${f.name} · unavailable` })),
   ];
+  const selectedFacility = facilityId === 'all'
+    ? null
+    : data?.facilities?.find((facility) => facility.id === facilityId);
+  const hasOptimizableFacility = (data?.facilities ?? []).some((facility) => facility.canOptimize);
+  const optimizerFacility = selectedFacility?.canOptimize
+    ? selectedFacility
+    : data?.facilities?.find((facility) => facility.canOptimize);
+  const optimizerAssetTypes = new Set(optimizerFacility?.optimizationAssetTypes ?? []);
+  const hasGridAsset = optimizerAssetTypes.has('GRID_CONNECTION');
+  const hasBatteryAsset = optimizerAssetTypes.has('BATTERY_STORAGE');
+  const hasGeneratorAsset = optimizerAssetTypes.has('DIESEL_GENERATOR') || optimizerAssetTypes.has('NATURAL_GAS_GENERATOR');
 
   const runOptions = (data?.runs ?? []).map((r) => ({
     value: r.id,
@@ -202,7 +243,7 @@ export function OptimizationPage({ role, onNotify }) {
             <Badge tone="warning" dot>ADVISORY SCENARIO ESTIMATES</Badge>
             <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>{t('Dispatch Scenario Analysis')}</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
-              Compares a rule-based 24-hour dispatch scenario with the measured baseline. Results are estimates and never control equipment.
+              Builds an estimate-only 24-hour plan from saved usage and the assets this facility actually has. It never switches equipment. With no grid connection, it will not suggest a grid limit.
             </p>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
@@ -222,10 +263,10 @@ export function OptimizationPage({ role, onNotify }) {
             )}
             {canManage && (
               <>
-                <Button variant="secondary" onClick={() => setConfigOpen(true)}>
+                <Button variant="secondary" disabled={!hasOptimizableFacility || selectedFacility?.canOptimize === false} onClick={() => setConfigOpen(true)}>
                   Configure tariffs & constraints
                 </Button>
-                <Button variant="primary" disabled={submitting || !data?.facilities?.length} onClick={() => triggerOptimization()}>
+                <Button variant="primary" disabled={submitting || !hasOptimizableFacility || selectedFacility?.canOptimize === false} onClick={() => triggerOptimization()}>
                   {submitting ? 'Queueing…' : 'Run optimization'}
                 </Button>
               </>
@@ -233,6 +274,16 @@ export function OptimizationPage({ role, onNotify }) {
           </div>
         </div>
         {error && <p className="form-error" role="alert" style={{ marginTop: 10 }}>{error}</p>}
+        {selectedFacility?.canOptimize === false && (
+          <p role="status" style={{ margin: '12px 0 0', padding: 12, borderRadius: 8, background: '#f4f6f2', color: 'var(--muted)' }}>
+            {selectedFacility.optimizationReason} The provider manages its shared power assets.
+          </p>
+        )}
+        {facilityId === 'all' && !hasOptimizableFacility && (data?.facilities?.length ?? 0) > 0 && (
+          <p role="status" style={{ margin: '12px 0 0', padding: 12, borderRadius: 8, background: '#f4f6f2', color: 'var(--muted)' }}>
+            {data.facilities[0].optimizationReason} The provider should run optimization for its shared supply assets.
+          </p>
+        )}
       </Card>
 
       {loading ? (
@@ -245,8 +296,8 @@ export function OptimizationPage({ role, onNotify }) {
           <EmptyState
             icon="optimization"
             title="No optimization scenarios yet"
-            description="A normal run requires at least 12 real, non-simulated readings from the last 7 days or a data-backed hourly forecast. Simulation Lab runs are available separately in development."
-            action={canManage && data?.facilities?.length ? <Button variant="primary" onClick={() => setConfigOpen(true)}>Configure & run optimization</Button> : null}
+            description="A run needs at least 12 saved meter samples from the last 7 days or a completed hourly forecast. Samples are labelled with their source so modeled readings are not confused with physical meter readings."
+            action={canManage && hasOptimizableFacility && selectedFacility?.canOptimize !== false ? <Button variant="primary" onClick={() => setConfigOpen(true)}>Configure & run optimization</Button> : null}
           />
         </Card>
       ) : (
@@ -258,7 +309,7 @@ export function OptimizationPage({ role, onNotify }) {
               {activeRun.assumptions?.simulationMode && <Badge tone="amber">SIMULATION SANDBOX · NOT OPERATIONAL</Badge>}
               <strong>{activeRun.facility?.name}</strong>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                Demand: {activeRun.assumptions?.demandSource === 'LATEST_FORECAST' ? 'saved hourly forecast' : 'measured hourly pattern'} · Configured solar limit: {activeRun.assumptions?.solarCapacityKw ?? 0} kW · Modeled battery: {activeRun.assumptions?.batteryEnergyKwh ? `${activeRun.assumptions.batteryPowerKw} kW / ${activeRun.assumptions.batteryEnergyKwh} kWh` : 'none (battery energy capacity and charge must be entered in Assets)'}
+                Demand pattern: {String(activeRun.assumptions?.demandSource ?? '').startsWith('LATEST_FORECAST') ? 'saved hourly forecast' : 'saved meter samples'} ({(activeRun.assumptions?.measurementSources ?? []).join(', ') || 'unknown source'}) · Sources: {(activeRun.assumptions?.availableAssetTypes ?? []).join(', ') || 'none'} · Grid: {activeRun.assumptions?.gridAvailable ? `${activeRun.assumptions.gridImportLimitKw} kW limit` : 'not configured'}
               </span>
             </div>
             <span style={{ fontSize: 12, color: 'var(--muted)' }}>
@@ -269,27 +320,22 @@ export function OptimizationPage({ role, onNotify }) {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
             <Card style={{ padding: 16 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Current vs optimized cost</span>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Scenario cost: baseline vs optimized</span>
               <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>
-                ${activeRun.optimizedCostUsd ?? '—'} <small style={{ fontSize: 13, fontWeight: 500, color: 'var(--muted)' }}>/ ${activeRun.baselineCostUsd ?? '—'}</small>
+                {activeRun.optimizedCostUsd == null ? '—' : `$${activeRun.optimizedCostUsd}`} <small style={{ fontSize: 13, fontWeight: 500, color: 'var(--muted)' }}>/ {activeRun.baselineCostUsd == null ? '—' : `$${activeRun.baselineCostUsd}`}</small>
               </h2>
-              <small style={{ color: 'var(--muted)' }}>Daily optimized vs baseline energy cost</small>
+              <small style={{ color: 'var(--muted)' }}>24-hour estimate using this scenario's rates</small>
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Expected daily savings</span>
               <h2 style={{ margin: '6px 0 2px', fontSize: 22, color: '#15803d' }}>
-                ${activeRun.estimatedSavingsUsd ?? '0'} ({activeRun.estimatedSavingsPct ?? 0}%)
+                {activeRun.estimatedSavingsUsd == null ? 'Unavailable' : `$${activeRun.estimatedSavingsUsd} (${activeRun.estimatedSavingsPct ?? 0}%)`}
               </h2>
-              <small style={{ color: 'var(--muted)' }}>Calculated from configured TOU tariffs</small>
+              <small style={{ color: 'var(--muted)' }}>{activeRun.estimatedSavingsUsd == null ? 'Enter real tariff rates and generator cost to calculate money.' : 'Estimated difference, not a guaranteed bill saving'}</small>
             </Card>
             <Card style={{ padding: 16 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Peak demand reduction</span>
-              <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>
-                {activeRun.peakReductionKw ?? 0} kW
-              </h2>
-              <small style={{ color: 'var(--muted)' }}>
-                {activeRun.baselinePeakKw ?? '—'} kW → {activeRun.optimizedPeakKw ?? '—'} kW grid peak
-              </small>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Grid peak reduction</span>
+              {activeRun.assumptions?.gridAvailable ? <><h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>{activeRun.peakReductionKw ?? 0} kW</h2><small style={{ color: 'var(--muted)' }}>{activeRun.baselinePeakKw ?? '—'} kW → {activeRun.optimizedPeakKw ?? '—'} kW</small></> : <><h2 style={{ margin: '6px 0 2px', fontSize: 18 }}>No grid connection</h2><small style={{ color: 'var(--muted)' }}>Grid peak reduction does not apply.</small></>}
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Renewable utilization</span>
@@ -297,6 +343,11 @@ export function OptimizationPage({ role, onNotify }) {
                 {activeRun.renewableUtilizationPct ?? 0}%
               </h2>
               <small style={{ color: 'var(--muted)' }}>Share of demand served by on-site solar</small>
+            </Card>
+            <Card style={{ padding: 16 }}>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Estimated unmet demand</span>
+              <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>{Number(activeRun.assumptions?.optimizedUnservedKwh ?? 0).toFixed(1)} kWh</h2>
+              <small style={{ color: 'var(--muted)' }}>Load available sources cannot serve in this scenario</small>
             </Card>
           </div>
 
@@ -314,13 +365,14 @@ export function OptimizationPage({ role, onNotify }) {
                   <Bar dataKey="optimizedGridKw" name="Optimized Grid Import (kW)" fill="#16a34a" radius={[3, 3, 0, 0]} />
                   <Bar dataKey="generatorKw" name="Generator (kW)" fill="#64748b" radius={[3, 3, 0, 0]} />
                   <Line type="monotone" dataKey="demandKw" name="Facility Demand (kW)" stroke="#0f172a" strokeWidth={2} dot={false} />
+                  <Line type="monotone" dataKey="unservedKw" name="Unserved Load (kW)" stroke="#dc2626" strokeWidth={2} dot={false} />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>
           </Card>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 14 }}>
-            <Card style={{ padding: 18 }}>
+            {Number(activeRun.assumptions?.batteryPowerKw ?? 0) > 0 && <Card style={{ padding: 18 }}>
               <h3 style={{ margin: '0 0 12px' }}>Battery Charging Schedule & State of Charge</h3>
               <div style={{ width: '100%', height: 250 }}>
                 <ResponsiveContainer>
@@ -336,10 +388,10 @@ export function OptimizationPage({ role, onNotify }) {
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
-            </Card>
+            </Card>}
 
             <Card style={{ padding: 18 }}>
-              <h3 style={{ margin: '0 0 12px' }}>Current vs Optimized Hourly Energy Cost ($)</h3>
+              <h3 style={{ margin: '0 0 12px' }}>Baseline vs Optimized Hourly Scenario Cost ($)</h3>
               <div style={{ width: '100%', height: 250 }}>
                 <ResponsiveContainer>
                   <BarChart data={schedule}>
@@ -388,6 +440,11 @@ export function OptimizationPage({ role, onNotify }) {
           <Card style={{ padding: 18 }}>
             <h3 style={{ margin: '0 0 12px' }}>Explainable Recommendations</h3>
             <div style={{ display: 'grid', gap: 10 }}>
+              {(activeRun.recommendations ?? []).length === 0 && (
+                <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
+                  No useful action was found for the assets and data in this run. Optimization did not change any equipment.
+                </p>
+              )}
               {(activeRun.recommendations ?? []).map((rec) => (
                 <div
                   key={rec.id}
@@ -404,34 +461,52 @@ export function OptimizationPage({ role, onNotify }) {
                 >
                   <div style={{ flex: '1 1 420px', display: 'grid', gap: 4 }}>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <Badge tone={STATUS_TONE[rec.status] ?? 'neutral'}>{rec.status}</Badge>
+                      <Badge tone={STATUS_TONE[rec.status] ?? 'neutral'}>{STATUS_LABEL[rec.status] ?? rec.status}</Badge>
                       <Badge tone="muted">{rec.category}</Badge>
                       <strong style={{ fontSize: 14 }}>{rec.title}</strong>
                     </div>
                     <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{rec.rationale}</p>
                     <small style={{ color: 'var(--muted)' }}>
-                      Guidance only; see the combined estimate above. {rec.reviewedBy ? `Reviewed by ${rec.reviewedBy.fullName}` : ''}
+                      {rec.status === 'AWAITING_REVIEW'
+                        ? 'A technician says this work is done. An owner or manager must inspect it before approving.'
+                        : rec.status === 'COMPLETED'
+                          ? 'An owner or manager approved the completed work.'
+                          : rec.status === 'NEEDS_WORK'
+                            ? 'The manager asked for more work. See the review note and submit again when fixed.'
+                            : 'A technician should carry out this suggestion outside the website, then submit a short work summary. Running optimization never applies it.'}
+                      {rec.workSummary ? ` Technician report: ${rec.workSummary}.` : ''}
+                      {rec.reviewNote ? ` Manager note: ${rec.reviewNote}.` : ''} {rec.reviewedBy ? `Updated by ${rec.reviewedBy.fullName}.` : ''}
                     </small>
                   </div>
-                  {canManage && (
+                  {isTechnician && activeRun.canSubmitWork && ['PENDING', 'NEEDS_WORK'].includes(rec.status) && (
+                    <Button size="sm" variant="primary" disabled={reviewingId === rec.id} onClick={() => openReview(rec.id, 'AWAITING_REVIEW')}>
+                      Submit work for review
+                    </Button>
+                  )}
+                  {canManage && rec.status === 'AWAITING_REVIEW' && (
                     <div style={{ display: 'flex', gap: 8 }}>
                       <Button
                         size="sm"
-                        variant={rec.status === 'APPROVED' ? 'primary' : 'secondary'}
-                        disabled={reviewingId === rec.id || rec.status === 'APPROVED'}
-                        onClick={() => reviewRecommendation(rec.id, 'APPROVED')}
+                        variant="primary"
+                        disabled={reviewingId === rec.id}
+                        onClick={() => openReview(rec.id, 'COMPLETED')}
                       >
-                        Approve
+                        Approve work
                       </Button>
                       <Button
                         size="sm"
                         variant="plain"
-                        disabled={reviewingId === rec.id || rec.status === 'REJECTED'}
-                        onClick={() => reviewRecommendation(rec.id, 'REJECTED')}
+                        disabled={reviewingId === rec.id}
+                        onClick={() => openReview(rec.id, 'NEEDS_WORK')}
                       >
-                        Reject
+                        Send back
                       </Button>
                     </div>
+                  )}
+                  {canManage && ['PENDING', 'NEEDS_WORK'].includes(rec.status) && (
+                    <Button size="sm" variant="plain" disabled={reviewingId === rec.id} onClick={() => openReview(rec.id, 'REJECTED')}>
+                      Dismiss suggestion
+                    </Button>
                   )}
                 </div>
               ))}
@@ -442,8 +517,8 @@ export function OptimizationPage({ role, onNotify }) {
 
       <Modal
         open={configOpen}
-        title="Configure Optimization Tariffs & Constraints"
-        description="Adjust time-of-use electricity prices, battery reserve limits, and generator rules before running the optimizer."
+        title="Configure Optimization Scenario"
+        description="Only settings for the selected facility’s assets are shown. These values change the estimate, not the equipment."
         onClose={() => setConfigOpen(false)}
       >
         <form onSubmit={triggerOptimization} style={{ display: 'grid', gap: 12 }}>
@@ -459,22 +534,25 @@ export function OptimizationPage({ role, onNotify }) {
             onChange={(e) => setConfig({ ...config, objective: e.target.value })}
             options={OBJECTIVE_OPTIONS}
           />
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+          {hasGridAsset && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             <TextInput label="Off-peak ($/kWh)" type="number" step="0.01" min="0.01" value={config.offPeakRate} onChange={(e) => setConfig({ ...config, offPeakRate: e.target.value })} />
             <TextInput label="Shoulder ($/kWh)" type="number" step="0.01" min="0.01" value={config.shoulderRate} onChange={(e) => setConfig({ ...config, shoulderRate: e.target.value })} />
             <TextInput label="Peak ($/kWh)" type="number" step="0.01" min="0.01" value={config.peakRate} onChange={(e) => setConfig({ ...config, peakRate: e.target.value })} />
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+          </div>}
+          {hasGridAsset && <small style={{ color: 'var(--muted)' }}>Leave these blank if you do not have the provider tariff or bill. Without rates, the optimizer will omit cost and price-based savings.</small>}
+          {hasGridAsset && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
             <TextInput label="Peak start hour (0-23)" type="number" min="0" max="23" value={config.peakStartHour} onChange={(e) => setConfig({ ...config, peakStartHour: e.target.value })} />
             <TextInput label="Peak end hour (0-23)" type="number" min="0" max="23" value={config.peakEndHour} onChange={(e) => setConfig({ ...config, peakEndHour: e.target.value })} />
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+          </div>}
+          {hasGridAsset && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             <TextInput label="Max grid import (kW)" type="number" min="10" value={config.maxGridImportKw} onChange={(e) => setConfig({ ...config, maxGridImportKw: e.target.value })} />
+          </div>}
+          {hasBatteryAsset && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
             <TextInput label="Min battery SoC (%)" type="number" min="5" max="80" value={config.minBatterySocPct} onChange={(e) => setConfig({ ...config, minBatterySocPct: e.target.value })} />
             <TextInput label="Max battery SoC (%)" type="number" min="20" max="100" value={config.maxBatterySocPct} onChange={(e) => setConfig({ ...config, maxBatterySocPct: e.target.value })} />
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'end' }}>
-            <TextInput label="Generator cost ($/kWh)" type="number" step="0.01" min="0.05" value={config.generatorCostPerKwh} onChange={(e) => setConfig({ ...config, generatorCostPerKwh: e.target.value })} />
+          </div>}
+          {hasGeneratorAsset && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'end' }}>
+            <div><TextInput label="Generator cost ($/kWh)" type="number" step="0.01" min="0.01" value={config.generatorCostPerKwh} onChange={(e) => setConfig({ ...config, generatorCostPerKwh: e.target.value })} /><small style={{ color: 'var(--muted)' }}>Leave blank if you do not know fuel and maintenance cost. Cost savings will then be hidden.</small></div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, paddingBottom: 8 }}>
               <input
                 type="checkbox"
@@ -483,11 +561,50 @@ export function OptimizationPage({ role, onNotify }) {
               />
               Allow backup generator dispatch
             </label>
-          </div>
+          </div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
             <Button variant="secondary" onClick={() => setConfigOpen(false)}>Cancel</Button>
             <Button type="submit" variant="primary" disabled={submitting}>
               {submitting ? 'Queueing…' : 'Run optimization'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(reviewTarget)}
+        title={reviewTarget?.status === 'AWAITING_REVIEW'
+          ? 'Submit completed work'
+          : reviewTarget?.status === 'COMPLETED'
+            ? 'Approve completed work'
+            : reviewTarget?.status === 'NEEDS_WORK'
+              ? 'Send work back to technician'
+              : 'Dismiss suggestion'}
+        description={reviewTarget?.status === 'AWAITING_REVIEW'
+          ? 'Describe what you changed and how you checked it. The manager will review this note before approving.'
+          : reviewTarget?.status === 'COMPLETED'
+            ? 'Approve only after you have checked that the technician completed the work correctly.'
+            : reviewTarget?.status === 'NEEDS_WORK'
+              ? 'Explain what is missing or incorrect so the technician knows what to fix.'
+              : 'This will close the suggestion without claiming that the work was completed.'}
+        onClose={() => setReviewTarget(null)}
+      >
+        <form onSubmit={reviewRecommendation} style={{ display: 'grid', gap: 12 }}>
+          <label style={{ display: 'grid', gap: 6, fontSize: 13, color: 'var(--muted)' }}>
+            {reviewTarget?.status === 'AWAITING_REVIEW' ? 'Work summary and check performed' : reviewTarget?.status === 'NEEDS_WORK' ? 'What needs to be fixed' : 'Review note (optional)'}
+            <textarea
+              value={reviewNote}
+              onChange={(event) => setReviewNote(event.target.value)}
+              maxLength={400}
+              required={['AWAITING_REVIEW', 'NEEDS_WORK'].includes(reviewTarget?.status)}
+              rows={4}
+              style={{ width: '100%', padding: 10, border: '1px solid var(--border, #d8e2d5)', borderRadius: 8, font: 'inherit', resize: 'vertical' }}
+            />
+          </label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button variant="secondary" onClick={() => setReviewTarget(null)}>Cancel</Button>
+            <Button type="submit" variant="primary" disabled={Boolean(reviewingId) || (['AWAITING_REVIEW', 'NEEDS_WORK'].includes(reviewTarget?.status) && reviewNote.trim().length < 3)}>
+              {reviewTarget?.status === 'AWAITING_REVIEW' ? 'Send to manager' : reviewTarget?.status === 'COMPLETED' ? 'Approve' : reviewTarget?.status === 'NEEDS_WORK' ? 'Send back' : 'Dismiss suggestion'}
             </Button>
           </div>
         </form>

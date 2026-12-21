@@ -48,9 +48,25 @@ const supplyAssetsSchema = z.object({
   assets: z.array(z.object({
     name: z.string().trim().min(1).max(100),
     assetType: z.enum(['GRID_CONNECTION', 'SOLAR_PANELS', 'DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR', 'BATTERY_STORAGE']),
-    capacityAmps: z.coerce.number().positive().max(100_000),
+    status: z.enum(['ONLINE', 'OFFLINE', 'WARNING', 'FAULT', 'STANDBY']).default('ONLINE'),
+    capacityAmps: z.coerce.number().positive().max(100_000).optional(),
     phase: z.enum(['SINGLE_PHASE', 'THREE_PHASE']).default('THREE_PHASE'),
     voltageV: z.coerce.number().positive().max(1000).default(400),
+    panelCount: z.coerce.number().int().positive().max(100_000).optional(),
+    panelRatingKw: z.coerce.number().refine((value) => [0.55, 0.61, 0.73].includes(value)).optional(),
+    energyCapacityKwh: z.coerce.number().positive().max(10_000_000).optional(),
+    batteryChargePct: z.coerce.number().min(0).max(100).optional(),
+    commissionedOn: z.string().date().optional(),
+    serviceLifeYears: z.coerce.number().positive().max(100).optional(),
+    fuelCapacityLitres: z.coerce.number().positive().max(10_000_000).optional(),
+    fuelLevelLitres: z.coerce.number().nonnegative().max(10_000_000).optional(),
+    fuelRateLitresPerHour: z.coerce.number().positive().max(100_000).optional(),
+  }).refine((asset) => asset.assetType !== 'BATTERY_STORAGE' || (asset.energyCapacityKwh != null && asset.batteryChargePct != null), {
+    message: 'Battery assets need stored energy capacity and current charge level', path: ['energyCapacityKwh'],
+  }).refine((asset) => asset.assetType !== 'SOLAR_PANELS' || (asset.panelCount != null && asset.panelRatingKw != null), {
+    message: 'Solar panels need a panel count and module rating', path: ['panelCount'],
+  }).refine((asset) => asset.assetType === 'SOLAR_PANELS' || asset.capacityAmps != null, {
+    message: 'Enter a current capacity for this provider source', path: ['capacityAmps'],
   })).max(100),
 });
 
@@ -61,18 +77,34 @@ function capacityKwFromAmps(amps, phase, voltage) {
 function normalizeSupplyAssets(assets) {
   return assets.map((asset) => ({
     ...asset,
-    capacityKw: capacityKwFromAmps(asset.capacityAmps, asset.phase, asset.voltageV),
+    status: asset.status || 'ONLINE',
+    metadata: asset.assetType === 'BATTERY_STORAGE' ? { energyCapacityKwh: asset.energyCapacityKwh } : null,
+    capacityKw: asset.assetType === 'SOLAR_PANELS'
+      ? asset.panelCount * asset.panelRatingKw
+      : capacityKwFromAmps(asset.capacityAmps, asset.phase, asset.voltageV),
   }));
 }
 
-function declaredProviderCapacityKw(assets) {
-  return (Array.isArray(assets) ? assets : []).reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0);
+function declaredFirmProviderCapacityKw(assets) {
+  return (Array.isArray(assets) ? assets : []).reduce((sum, asset) => {
+    // Provider connections have no daytime-only service window, so only
+    // dispatchable generators and explicit grid capacity are firm overnight.
+    // Solar and storage still contribute to estimates, but cannot guarantee
+    // a connection's full plan limit across the day and night.
+    if (!['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR', 'GRID_CONNECTION'].includes(asset.assetType)) return sum;
+    if (['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status)) return sum;
+    if (['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) && asset.fuelLevelLitres != null && Number(asset.fuelLevelLitres) <= 0) return sum;
+    return sum + Math.max(0, Number(asset.capacityKw || 0));
+  }, 0);
 }
 
 function estimatedFacilityReservationKw(facility) {
   const planCapacity = Number(facility.providerTariffPlan?.maxGridCapacityKw || 0);
   const estimatedDemand = Number(facility.estimatedBaseLoadKw || 0);
-  return estimatedDemand > 0 ? Math.min(estimatedDemand, planCapacity || estimatedDemand) : planCapacity;
+  // Reserve the whole contracted service limit. Reserving only the current
+  // estimate can let later approvals push simultaneous contracted demand past
+  // the provider's declared supply capacity.
+  return planCapacity > 0 ? planCapacity : estimatedDemand;
 }
 
 providersRouter.use(requireAuth, requireOrganization);
@@ -104,12 +136,26 @@ providersRouter.patch(
   requireCsrf,
   requireRole('OWNER', 'MANAGER'),
   asyncHandler(async (req, res) => {
-    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { id: true, kind: true } });
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { id: true, kind: true, supplyAssets: true } });
     if (!org || org.kind !== 'PROVIDER') throw httpError(403, 'NOT_A_PROVIDER', 'Only provider organizations can set supply assets');
     const parsed = supplyAssetsSchema.safeParse(req.body);
     if (!parsed.success) throw httpError(400, 'INVALID_SUPPLY_ASSETS', parsed.error.issues[0]?.message || 'Provide valid supply asset details');
     const supplyAssets = normalizeSupplyAssets(parsed.data.assets);
     const updated = await prisma.organization.update({ where: { id: org.id }, data: { supplyAssets }, select: { id: true, supplyAssets: true } });
+    const previousAssets = Array.isArray(org.supplyAssets) ? org.supplyAssets : [];
+    for (const asset of supplyAssets) {
+      if (asset.status === 'FAULT' && !previousAssets.some((previous) => previous.name === asset.name && previous.status === 'FAULT')) {
+        await createAlert({
+          organizationId: org.id,
+          category: 'EQUIPMENT_FAILURE',
+          severity: 'CRITICAL',
+          title: `${asset.name} marked as faulty`,
+          message: 'A technician or manager marked this provider supply asset as faulty. Review connected sites and check the equipment.',
+          createdById: req.auth.userId,
+          app: req.app,
+        });
+      }
+    }
     res.json({ success: true, data: { provider: updated } });
   })
 );
@@ -154,7 +200,7 @@ providersRouter.get(
         include: {
           organization: { select: { id: true, name: true, category: true } },
           providerTariffPlan: { select: { id: true, name: true, peakRate: true, shoulderRate: true, offPeakRate: true, maxGridCapacityKw: true } },
-          measurements: { where: { recordedAt: { gte: thirtyDaysAgo }, dataSource: { not: 'SIMULATED' } }, orderBy: { recordedAt: 'asc' }, take: 5000 },
+          measurements: { where: { recordedAt: { gte: thirtyDaysAgo }, dataSource: { not: 'SIMULATED' } }, orderBy: { recordedAt: 'desc' }, take: 5000 },
         },
         orderBy: { name: 'asc' },
       }),
@@ -170,11 +216,12 @@ providersRouter.get(
     ]);
 
     const mapFacilityRow = (f) => {
-      const latest = f.measurements.at(-1);
-      const currentLoadKw = latest ? Number(latest.gridImportKw || latest.powerDemandKw || 0) : null;
+      const measurements = [...f.measurements].reverse();
+      const latest = measurements.at(-1);
+      const currentLoadKw = latest ? Number(latest.powerDemandKw ?? 0) : null;
       const rate = f.providerTariffPlan?.shoulderRate ?? 0.15;
-      const estimatedMonthlyKwh = f.measurements.length
-        ? Math.round(f.measurements.reduce((sum, measurement) => sum + Number(measurement.consumptionKwh || 0), 0))
+      const estimatedMonthlyKwh = measurements.length
+        ? Math.round(measurements.reduce((sum, measurement) => sum + Number(measurement.consumptionKwh || 0), 0))
         : null;
       const estimatedMonthlyBillUsd = estimatedMonthlyKwh == null ? null : Math.round(estimatedMonthlyKwh * rate * 100) / 100;
       return {
@@ -209,9 +256,12 @@ providersRouter.get(
 
     const measuredLoads = customers.map((c) => c.currentLoadKw).filter((value) => value != null);
     const totalGridLoadKw = measuredLoads.length ? Math.round(measuredLoads.reduce((sum, value) => sum + value, 0) * 100) / 100 : null;
-    const totalProviderCapacityKw = declaredProviderCapacityKw(org.supplyAssets);
-    const committedCapacityKw = customers.reduce((sum, facility) => sum + Math.min(facility.planCapacityKw || facility.estimatedBaseLoadKw, facility.estimatedBaseLoadKw || facility.planCapacityKw), 0);
-    const availableCapacityKw = Math.max(0, totalProviderCapacityKw - committedCapacityKw);
+    const firmProviderCapacityKw = declaredFirmProviderCapacityKw(org.supplyAssets);
+    const committedCapacityKw = customers.reduce((sum, facility) => sum + estimatedFacilityReservationKw({
+      estimatedBaseLoadKw: facility.estimatedBaseLoadKw,
+      providerTariffPlan: { maxGridCapacityKw: facility.planCapacityKw },
+    }), 0);
+    const availableCapacityKw = Math.max(0, firmProviderCapacityKw - committedCapacityKw);
     const totalContractedCapacityKw = committedCapacityKw;
     const totalBilledUsd = Math.round(invoices.reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
     const totalPaidUsd = Math.round(invoices.filter((i) => i.status === 'PAID').reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
@@ -227,9 +277,9 @@ providersRouter.get(
         summary: {
           pendingCount: pendingRequests.length,
           connectedCount: customers.length,
-          totalGridLoadKw,
+          totalConnectedLoadKw: totalGridLoadKw,
           totalContractedCapacityKw,
-          totalProviderCapacityKw,
+          firmProviderCapacityKw,
           committedCapacityKw,
           availableCapacityKw,
           totalBilledUsd,
@@ -265,7 +315,7 @@ providersRouter.patch(
         where: { id: org.id },
         select: { serviceCities: true, supplyAssets: true },
       });
-      const sourceCapacityKw = declaredProviderCapacityKw(currentProvider?.supplyAssets);
+      const sourceCapacityKw = declaredFirmProviderCapacityKw(currentProvider?.supplyAssets);
       const facility = await tx.facility.findFirst({
         where: { id: req.params.facilityId, providerId: org.id },
         include: { providerTariffPlan: true },
@@ -293,8 +343,9 @@ providersRouter.patch(
         });
         const committedKw = approvedFacilities.reduce((sum, connected) => sum + estimatedFacilityReservationKw(connected), 0);
         const availableKw = Math.max(0, sourceCapacityKw - committedKw);
-        if (requestKw > availableKw + 0.01) {
-          throw httpError(409, 'PROVIDER_CAPACITY_EXCEEDED', `Cannot accept this facility yet: it needs about ${requestKw.toFixed(1)} kW, but only ${availableKw.toFixed(1)} kW remains from the provider's declared supply assets. Add or upgrade provider assets, or free capacity from existing contracts.`);
+        const reservationKw = estimatedFacilityReservationKw(facility);
+        if (reservationKw > availableKw + 0.01) {
+          throw httpError(409, 'PROVIDER_CAPACITY_EXCEEDED', `Cannot accept this facility yet: its plan would reserve ${reservationKw.toFixed(1)} kW, but only ${availableKw.toFixed(1)} kW of firm 24/7 provider capacity remains. Add or upgrade generators or grid capacity, or free capacity from existing contracts.`);
         }
       }
 

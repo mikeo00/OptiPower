@@ -58,7 +58,7 @@ export function aggregateMeasurements(measurements, granularity) {
       sources: new Set(),
     };
     existing.consumptionKwh += Number(m.consumptionKwh || 0);
-    existing.demandSum += Number(m.powerDemandKw || 0);
+    existing.demandSum += Number(m.powerDemandKw || 0) + Number(m.unservedKw || 0);
     existing.count += 1;
     existing.sources.add(m.dataSource);
     buckets.set(key, existing);
@@ -229,16 +229,17 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
   try {
   const lookbackDays = run.granularity === 'DAILY' ? 90 : run.granularity === 'TEN_MINUTES' ? 7 : 30;
     const since = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000);
-    const measurements = await prisma.energyMeasurement.findMany({
+    const rawMeasurements = await prisma.energyMeasurement.findMany({
       where: {
         organizationId: run.organizationId,
         facilityId: run.facilityId,
         dataSource: { not: 'SIMULATED' },
         recordedAt: { gte: since },
       },
-      orderBy: { recordedAt: 'asc' },
+      orderBy: { recordedAt: 'desc' },
       take: 2000,
     });
+    const measurements = rawMeasurements.reverse();
 
     const history = aggregateMeasurements(measurements, run.granularity);
     const activeAlgo = FORECAST_ALGORITHMS[run.algorithm];

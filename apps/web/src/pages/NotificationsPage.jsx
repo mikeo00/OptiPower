@@ -73,7 +73,8 @@ export function NotificationsPage({ role, onNotify }) {
     });
     socket.on('alert:created', () => loadAlerts());
     socket.on('alert:updated', () => loadAlerts());
-    return () => socket.disconnect();
+    const pollId = globalThis.setInterval(loadAlerts, 30_000);
+    return () => { globalThis.clearInterval(pollId); socket.disconnect(); };
   }, [loadAlerts]);
 
   async function createNewAlert(event) {

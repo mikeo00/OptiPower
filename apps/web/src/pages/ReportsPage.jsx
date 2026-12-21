@@ -20,7 +20,7 @@ import {
   Skeleton,
   TextInput,
 } from '../components/ui/index.jsx';
-import { apiRequest } from '../lib/api.js';
+import { apiDownload, apiRequest } from '../lib/api.js';
 
 const STATUS_TONE = { QUEUED: 'neutral', RUNNING: 'warning', COMPLETED: 'success', FAILED: 'danger' };
 
@@ -31,6 +31,8 @@ export function ReportsPage({ role, onNotify }) {
   const [selectedReportId, setSelectedReportId] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [creatingSchedule, setCreatingSchedule] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState('');
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState('');
 
@@ -126,6 +128,9 @@ export function ReportsPage({ role, onNotify }) {
 
   async function createSchedule(event) {
     event.preventDefault();
+    if (creatingSchedule) return;
+    setCreatingSchedule(true);
+    setError('');
     try {
       await apiRequest('/reports/schedules', {
         method: 'POST',
@@ -142,6 +147,20 @@ export function ReportsPage({ role, onNotify }) {
       await loadReports();
     } catch (cause) {
       setError(cause.message || 'Unable to create schedule.');
+    } finally {
+      setCreatingSchedule(false);
+    }
+  }
+
+  async function downloadExport(report, format) {
+    setExportingFormat(format);
+    setError('');
+    try {
+      await apiDownload(`/reports/${report.id}/export?format=${format}`, `optipower-${report.reportType.toLowerCase()}-${report.id}.${format}`);
+    } catch (cause) {
+      setError(cause.message || `Unable to export ${format.toUpperCase()} report.`);
+    } finally {
+      setExportingFormat('');
     }
   }
 
@@ -232,12 +251,12 @@ export function ReportsPage({ role, onNotify }) {
             </div>
             {activeReport.status === 'COMPLETED' && (
               <div style={{ display: 'flex', gap: 8 }}>
-                <a className="button button-secondary button-sm" href={`/api/v1/reports/${activeReport.id}/export?format=csv`}>
-                  Export CSV
-                </a>
-                <a className="button button-primary button-sm" href={`/api/v1/reports/${activeReport.id}/export?format=pdf`}>
-                  Export PDF
-                </a>
+                <Button size="sm" variant="secondary" disabled={Boolean(exportingFormat)} onClick={() => downloadExport(activeReport, 'csv')}>
+                  {exportingFormat === 'csv' ? 'Exporting…' : 'Export CSV'}
+                </Button>
+                <Button size="sm" variant="primary" disabled={Boolean(exportingFormat)} onClick={() => downloadExport(activeReport, 'pdf')}>
+                  {exportingFormat === 'pdf' ? 'Exporting…' : 'Export PDF'}
+                </Button>
               </div>
             )}
           </Card>
@@ -344,7 +363,7 @@ export function ReportsPage({ role, onNotify }) {
           <TextInput label="Recipient email (optional)" type="email" value={scheduleForm.recipientEmail} onChange={(e) => setScheduleForm({ ...scheduleForm, recipientEmail: e.target.value })} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button variant="secondary" onClick={() => setScheduleOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary">Save schedule</Button>
+            <Button type="submit" variant="primary" disabled={creatingSchedule}>{creatingSchedule ? 'Saving…' : 'Save schedule'}</Button>
           </div>
         </form>
       </Modal>

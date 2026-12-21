@@ -4,6 +4,7 @@ import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { computeZoneLoad } from '../services/zoneLoadCalculator.js';
+import { measurementSourceKwh } from '../services/sourceAttribution.js';
 
 export const facilitiesRouter = Router();
 
@@ -45,8 +46,8 @@ const assignmentSchema = z.object({
 function buildFacilityMetrics(facility, latestMeasurement = null, openAlertCount = null) {
   const zoneInfo = computeZoneLoad(facility.facilityType, facility.zones);
   const demand = Number(latestMeasurement?.powerDemandKw);
-  const renewablePct = latestMeasurement && demand > 0
-    ? Math.round(Math.min(100, Number(latestMeasurement.renewableKw || 0) / demand * 100))
+  const renewablePct = latestMeasurement?.sourceBreakdownComplete && demand > 0
+    ? Math.round(Math.min(100, Number(latestMeasurement.solarUsedKw || 0) / demand * 100))
     : null;
   return {
     currentConsumptionKw: latestMeasurement ? Math.round(demand * 10) / 10 : null,
@@ -57,6 +58,22 @@ function buildFacilityMetrics(facility, latestMeasurement = null, openAlertCount
     activeAlerts: openAlertCount ?? 0,
     zoneBreakdown: zoneInfo.breakdown,
   };
+}
+
+function facilityHourlyTariff(facility, date) {
+  const plan = facility?.providerConnectionStatus === 'APPROVED' ? facility?.providerTariffPlan : null;
+  if (plan && [plan.offPeakRate, plan.shoulderRate, plan.peakRate].every((rate) => Number(rate) > 0)) {
+    let hour = date.getUTCHours();
+    try {
+      hour = Number(new Intl.DateTimeFormat('en', { timeZone: facility.timeZone || 'UTC', hour: '2-digit', hourCycle: 'h23' }).format(date));
+    } catch { /* fallback to UTC */ }
+    const peak = Number(plan.peakStartHour) <= Number(plan.peakEndHour)
+      ? hour >= Number(plan.peakStartHour) && hour <= Number(plan.peakEndHour)
+      : hour >= Number(plan.peakStartHour) || hour <= Number(plan.peakEndHour);
+    if (peak) return Number(plan.peakRate);
+    return hour >= 7 && hour <= 22 ? Number(plan.shoulderRate) : Number(plan.offPeakRate);
+  }
+  return Number(String(facility?.energyTariff ?? '').match(/\$?\s*(\d+(?:\.\d+)?)/)?.[1]) || 0.56;
 }
 
 async function buildFacilityDashboard(facility) {
@@ -71,15 +88,16 @@ async function buildFacilityDashboard(facility) {
   const daily = new Map();
   for (const m of measurements) {
     const day = m.recordedAt.toISOString().slice(0, 10);
-    const row = daily.get(day) ?? { label: day, consumptionKwh: 0, solarKwh: 0, gridKwh: 0, costUsd: 0 };
+    const row = daily.get(day) ?? { label: day, consumptionKwh: 0, solarKwh: 0, gridKwh: 0, batteryKwh: 0, generatorKwh: 0, unattributedKwh: 0, costUsd: 0 };
     const kwh = Number(m.consumptionKwh || 0);
-    const demand = Number(m.powerDemandKw || 0);
-    const solar = demand > 0 ? Math.min(kwh, Number(m.renewableKw || 0) / demand * kwh) : 0;
-    const grid = demand > 0 ? Math.min(kwh, Number(m.gridImportKw || 0) / demand * kwh) : kwh;
-    const tariff = Number(facility.energyTariff.match(/\$?\s*(\d+(?:\.\d+)?)/)?.[1]) || 0.56;
+    const sources = measurementSourceKwh(m);
+    const tariff = facilityHourlyTariff(facility, m.recordedAt);
     row.consumptionKwh += kwh;
-    row.solarKwh += solar;
-    row.gridKwh += grid;
+    row.solarKwh += sources.solarKwh;
+    row.gridKwh += sources.gridKwh;
+    row.batteryKwh += sources.batteryKwh;
+    row.generatorKwh += sources.generatorKwh;
+    row.unattributedKwh += sources.unattributedKwh;
     row.costUsd += kwh * tariff;
     daily.set(day, row);
   }
@@ -209,6 +227,20 @@ facilitiesRouter.post(
 
     const zoneCalc = computeZoneLoad(parsed.data.facilityType, parsed.data.zones);
     const hasProvider = Boolean(parsed.data.providerId);
+    if (hasProvider) {
+      const provider = await prisma.organization.findFirst({
+        where: { id: parsed.data.providerId, kind: 'PROVIDER' },
+        select: { id: true },
+      });
+      if (!provider) throw httpError(404, 'PROVIDER_NOT_FOUND', 'Electricity provider not found');
+      if (parsed.data.providerTariffPlanId) {
+        const plan = await prisma.providerTariffPlan.findFirst({
+          where: { id: parsed.data.providerTariffPlanId, organizationId: provider.id },
+          select: { id: true },
+        });
+        if (!plan) throw httpError(400, 'INVALID_TARIFF_PLAN', 'Tariff plan does not belong to the selected provider');
+      }
+    }
 
     const facility = await prisma.facility.create({
       data: {
@@ -301,9 +333,23 @@ facilitiesRouter.patch(
         extraData.providerConnectionStatus = 'NONE';
         extraData.providerTariffPlanId = null;
         extraData.providerReviewedAt = null;
-      } else if (nextProviderId !== existing.providerId || nextPlanId !== existing.providerTariffPlanId) {
-        extraData.providerConnectionStatus = 'PENDING';
-        extraData.providerReviewedAt = null;
+      } else {
+        const provider = await prisma.organization.findFirst({
+          where: { id: nextProviderId, kind: 'PROVIDER' },
+          select: { id: true },
+        });
+        if (!provider) throw httpError(404, 'PROVIDER_NOT_FOUND', 'Electricity provider not found');
+        if (nextPlanId) {
+          const plan = await prisma.providerTariffPlan.findFirst({
+            where: { id: nextPlanId, organizationId: provider.id },
+            select: { id: true },
+          });
+          if (!plan) throw httpError(400, 'INVALID_TARIFF_PLAN', 'Tariff plan does not belong to the selected provider');
+        }
+        if (nextProviderId !== existing.providerId || nextPlanId !== existing.providerTariffPlanId) {
+          extraData.providerConnectionStatus = 'PENDING';
+          extraData.providerReviewedAt = null;
+        }
       }
     }
 

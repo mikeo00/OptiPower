@@ -18,15 +18,19 @@ test('detectAnomaly flags power spikes and out-of-range voltage', () => {
 });
 
 test('telemetryProviders.SIMULATED.generate tags dataSource as SIMULATED', () => {
-  const sample = telemetryProviders.SIMULATED.generate({ facilityAreaSqm: 2500, spike: false });
+  const sample = telemetryProviders.SIMULATED.generate({
+    facilityAreaSqm: 2500,
+    spike: false,
+    supply: [{ assetType: 'DIESEL_GENERATOR', capacityKw: 200, status: 'ONLINE' }],
+  });
   assert.equal(sample.dataSource, 'SIMULATED');
   assert.ok(sample.consumptionKwh > 0);
   assert.ok(sample.powerDemandKw > 0);
 });
 
-test('parseTariffRate extracts $/kWh rate and falls back to 0.14', () => {
+test('parseTariffRate extracts $/kWh rate and falls back to Lebanon tariff', () => {
   assert.equal(parseTariffRate('Industrial ($0.19/kWh)'), 0.19);
-  assert.equal(parseTariffRate('Standard Commercial'), 0.14);
+  assert.equal(parseTariffRate('Standard Commercial'), 0.56);
 });
 
 test('aggregateMeasurements groups readings into hourly buckets', () => {
