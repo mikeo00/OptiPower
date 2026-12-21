@@ -24,6 +24,7 @@ import {
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
+import { useLocale } from '../lib/LocaleContext.jsx';
 
 const ORIGIN_META = {
   MODEL: { label: 'Model prediction', tone: 'success' },
@@ -47,11 +48,12 @@ function formatBucketLabel(iso, granularity) {
 }
 
 export function ForecastingPage({ role, onNotify }) {
+  const { t } = useLocale();
   const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canRun = role === 'owner' || role === 'manager' || role === 'analyst';
 
-  const [facilityId, setFacilityId] = useState('all');
-  const [granularity, setGranularity] = useState('HOURLY');
+  const [facilityId, setFacilityId] = useState(() => new globalThis.URLSearchParams(window.location.search).get('facilityId') || 'all');
+  const [granularity, setGranularity] = useState('TEN_MINUTES');
   const [algorithm, setAlgorithm] = useState('SEASONAL_MOVING_AVG');
   const [data, setData] = useState(null);
   const [selectedRunId, setSelectedRunId] = useState('');
@@ -60,7 +62,7 @@ export function ForecastingPage({ role, onNotify }) {
   const [reconciling, setReconciling] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => { if (sharedFacilityId) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
+  useEffect(() => { if (sharedFacilityId && !new globalThis.URLSearchParams(window.location.search).has('facilityId')) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
   const loadForecasts = useCallback(async () => {
     setError('');
@@ -124,7 +126,7 @@ export function ForecastingPage({ role, onNotify }) {
         body: {
           facilityId: targetFacilityId,
           granularity,
-          horizonCount: granularity === 'DAILY' ? 14 : 24,
+          horizonCount: granularity === 'DAILY' ? 14 : granularity === 'TEN_MINUTES' ? 6 : 24,
           algorithm,
         },
       });
@@ -200,9 +202,9 @@ export function ForecastingPage({ role, onNotify }) {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
             <Badge tone="warning" dot>MEASURED HISTORY REQUIRED</Badge>
-            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Energy Consumption Forecasting</h1>
+            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>{t('Energy Consumption Forecasting')}</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
-              Baseline and smoothing forecasts trained on recorded meter readings. Synthetic profile forecasts are disabled.
+              {t('Baseline and smoothing forecasts trained on recorded meter readings. Synthetic profile forecasts are disabled.')}
             </p>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
@@ -213,10 +215,11 @@ export function ForecastingPage({ role, onNotify }) {
               options={facilityOptions}
             />
             <Select
-              label="Granularity"
+              label={t('Granularity')}
               value={granularity}
               onChange={(e) => setGranularity(e.target.value)}
               options={[
+                { value: 'TEN_MINUTES', label: t('Every 10 minutes (next hour)') },
                 { value: 'HOURLY', label: 'Hourly (24h)' },
                 { value: 'DAILY', label: 'Daily (14d)' },
               ]}
@@ -229,7 +232,7 @@ export function ForecastingPage({ role, onNotify }) {
             />
             {canRun && (
               <Button variant="primary" disabled={submitting || !data?.facilities?.length} onClick={runForecast}>
-                {submitting ? 'Queueing…' : 'Run forecast job'}
+                {submitting ? t('Queueing…') : t('Run forecast job')}
               </Button>
             )}
           </div>
@@ -278,7 +281,7 @@ export function ForecastingPage({ role, onNotify }) {
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Forecasted consumption</span>
               <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>{activeRun.forecastedTotalKwh ?? '—'} kWh</h2>
-              <small style={{ color: 'var(--muted)' }}>Over next {activeRun.horizonCount} {activeRun.granularity === 'DAILY' ? 'days' : 'hours'}</small>
+              <small style={{ color: 'var(--muted)' }}>Over next {activeRun.granularity === 'TEN_MINUTES' ? `${activeRun.horizonCount * 10} minutes` : `${activeRun.horizonCount} ${activeRun.granularity === 'DAILY' ? 'days' : 'hours'}`}</small>
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Forecasted peak demand</span>

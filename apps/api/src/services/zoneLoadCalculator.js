@@ -29,12 +29,14 @@ export function computeZoneLoad(facilityType, zones = null) {
     const kitchenKw = Math.max(0, Number(zones.kitchenKw || 0));
     const loungeKw = Math.max(0, Number(zones.loungeKw || 0));
     const laundryChillerKw = Math.max(0, Number(zones.laundryChillerKw || 0));
+    const hvacKw = Math.max(0, Number(zones.hvacKw || 0));
 
     breakdown.push(
       { label: `Guest Rooms (${guestRooms} @ ${occupancyPct}% occ.)`, kw: round2(guestRooms * (occupancyPct / 100) * kwPerRoom) },
       { label: 'Kitchen & Dining', kw: round2(kitchenKw) },
       { label: 'Lounge & Lobby', kw: round2(loungeKw) },
-      { label: 'Laundry & Chillers', kw: round2(laundryChillerKw) }
+      { label: 'Laundry & Chillers', kw: round2(laundryChillerKw) },
+      { label: 'HVAC / Heating / Cooling', kw: round2(hvacKw) }
     );
   } else {
     const unitsOrFloors = Math.max(0, Number(zones.unitsOrFloors || 0));

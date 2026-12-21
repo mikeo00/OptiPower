@@ -33,9 +33,47 @@ const tariffSchema = z.object({
   peakRate: z.coerce.number().min(0.01).max(5),
   peakStartHour: z.coerce.number().int().min(0).max(23).default(16),
   peakEndHour: z.coerce.number().int().min(0).max(23).default(21),
-  maxGridCapacityKw: z.coerce.number().positive().max(1_000_000).default(500),
+  maxGridCapacityKw: z.coerce.number().positive().max(1_000_000).optional(),
+  maxGridCapacityAmps: z.coerce.number().positive().max(100_000).default(100),
+  capacityPhase: z.enum(['SINGLE_PHASE', 'THREE_PHASE']).default('THREE_PHASE'),
+  capacityVoltageV: z.coerce.number().positive().max(1000).default(400),
   isDefault: z.boolean().optional().default(false),
 });
+
+const serviceAreasSchema = z.object({
+  cities: z.array(z.string().trim().min(2).max(100)).max(100),
+});
+
+const supplyAssetsSchema = z.object({
+  assets: z.array(z.object({
+    name: z.string().trim().min(1).max(100),
+    assetType: z.enum(['GRID_CONNECTION', 'SOLAR_PANELS', 'DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR', 'BATTERY_STORAGE']),
+    capacityAmps: z.coerce.number().positive().max(100_000),
+    phase: z.enum(['SINGLE_PHASE', 'THREE_PHASE']).default('THREE_PHASE'),
+    voltageV: z.coerce.number().positive().max(1000).default(400),
+  })).max(100),
+});
+
+function capacityKwFromAmps(amps, phase, voltage) {
+  return Number(amps) * Number(voltage) * (phase === 'THREE_PHASE' ? Math.sqrt(3) : 1) * 0.9 / 1000;
+}
+
+function normalizeSupplyAssets(assets) {
+  return assets.map((asset) => ({
+    ...asset,
+    capacityKw: capacityKwFromAmps(asset.capacityAmps, asset.phase, asset.voltageV),
+  }));
+}
+
+function declaredProviderCapacityKw(assets) {
+  return (Array.isArray(assets) ? assets : []).reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0);
+}
+
+function estimatedFacilityReservationKw(facility) {
+  const planCapacity = Number(facility.providerTariffPlan?.maxGridCapacityKw || 0);
+  const estimatedDemand = Number(facility.estimatedBaseLoadKw || 0);
+  return estimatedDemand > 0 ? Math.min(estimatedDemand, planCapacity || estimatedDemand) : planCapacity;
+}
 
 providersRouter.use(requireAuth, requireOrganization);
 
@@ -49,6 +87,8 @@ providersRouter.get(
         id: true,
         name: true,
         category: true,
+        serviceCities: true,
+        supplyAssets: true,
         tariffPlans: {
           orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
         },
@@ -59,6 +99,36 @@ providersRouter.get(
   })
 );
 
+providersRouter.patch(
+  '/supply-assets',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER'),
+  asyncHandler(async (req, res) => {
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { id: true, kind: true } });
+    if (!org || org.kind !== 'PROVIDER') throw httpError(403, 'NOT_A_PROVIDER', 'Only provider organizations can set supply assets');
+    const parsed = supplyAssetsSchema.safeParse(req.body);
+    if (!parsed.success) throw httpError(400, 'INVALID_SUPPLY_ASSETS', parsed.error.issues[0]?.message || 'Provide valid supply asset details');
+    const supplyAssets = normalizeSupplyAssets(parsed.data.assets);
+    const updated = await prisma.organization.update({ where: { id: org.id }, data: { supplyAssets }, select: { id: true, supplyAssets: true } });
+    res.json({ success: true, data: { provider: updated } });
+  })
+);
+
+providersRouter.patch(
+  '/service-areas',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER'),
+  asyncHandler(async (req, res) => {
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { id: true, kind: true } });
+    if (!org || org.kind !== 'PROVIDER') throw httpError(403, 'NOT_A_PROVIDER', 'Only provider organizations can set service areas');
+    const parsed = serviceAreasSchema.safeParse(req.body);
+    if (!parsed.success) throw httpError(400, 'INVALID_SERVICE_AREAS', 'Provide a list of valid cities');
+    const serviceCities = [...new Map(parsed.data.cities.map((city) => [city.toLocaleLowerCase(), city])).values()];
+    const updated = await prisma.organization.update({ where: { id: org.id }, data: { serviceCities }, select: { id: true, serviceCities: true } });
+    res.json({ success: true, data: { provider: updated } });
+  })
+);
+
 // Provider company dashboard: connected consumer facilities, aggregated demand, and tariff plans
 providersRouter.get(
   '/dashboard',
@@ -66,7 +136,7 @@ providersRouter.get(
   asyncHandler(async (req, res) => {
     const org = await prisma.organization.findUnique({
       where: { id: req.tenant.organizationId },
-      select: { id: true, name: true, kind: true, category: true },
+      select: { id: true, name: true, kind: true, category: true, serviceCities: true, supplyAssets: true },
     });
     if (!org || org.kind !== 'PROVIDER') {
       throw httpError(403, 'NOT_A_PROVIDER', 'Switch to an Electricity Provider organization to view this dashboard');
@@ -83,7 +153,7 @@ providersRouter.get(
         where: { providerId: org.id },
         include: {
           organization: { select: { id: true, name: true, category: true } },
-          providerTariffPlan: { select: { id: true, name: true, peakRate: true, shoulderRate: true, offPeakRate: true } },
+          providerTariffPlan: { select: { id: true, name: true, peakRate: true, shoulderRate: true, offPeakRate: true, maxGridCapacityKw: true } },
           measurements: { where: { recordedAt: { gte: thirtyDaysAgo }, dataSource: { not: 'SIMULATED' } }, orderBy: { recordedAt: 'asc' }, take: 5000 },
         },
         orderBy: { name: 'asc' },
@@ -111,6 +181,8 @@ providersRouter.get(
         id: f.id,
         name: f.name,
         address: f.address,
+        cityName: f.cityName,
+        estimatedDemandAmps: Number(String(f.gridConnection || '').match(/Estimated building demand\s+([\d.]+)\s*A/i)?.[1] ?? 0) || null,
         latitude: f.latitude,
         longitude: f.longitude,
         buildingAreaSqm: f.buildingAreaSqm,
@@ -120,7 +192,10 @@ providersRouter.get(
         tariffPlanName: f.providerTariffPlan?.name ?? f.energyTariff,
         providerConnectionStatus: f.providerConnectionStatus,
         estimatedBaseLoadKw: f.estimatedBaseLoadKw,
+        estimatedRequestKw: Number(f.estimatedBaseLoadKw || f.providerTariffPlan?.maxGridCapacityKw || 0),
+        planCapacityKw: Number(f.providerTariffPlan?.maxGridCapacityKw || 0),
         currentLoadKw: currentLoadKw == null ? null : Math.round(currentLoadKw * 100) / 100,
+        currentLoadSource: latest?.dataSource ?? null,
         estimatedMonthlyKwh,
         estimatedMonthlyBillUsd,
         monthlyUsageBasis: estimatedMonthlyKwh == null ? 'NO_RECENT_METER_DATA' : 'LAST_30_DAYS_METER_DATA',
@@ -134,7 +209,10 @@ providersRouter.get(
 
     const measuredLoads = customers.map((c) => c.currentLoadKw).filter((value) => value != null);
     const totalGridLoadKw = measuredLoads.length ? Math.round(measuredLoads.reduce((sum, value) => sum + value, 0) * 100) / 100 : null;
-    const totalContractedCapacityKw = tariffPlans.reduce((s, p) => s + p.maxGridCapacityKw * (p._count?.facilities || 0), 0);
+    const totalProviderCapacityKw = declaredProviderCapacityKw(org.supplyAssets);
+    const committedCapacityKw = customers.reduce((sum, facility) => sum + Math.min(facility.planCapacityKw || facility.estimatedBaseLoadKw, facility.estimatedBaseLoadKw || facility.planCapacityKw), 0);
+    const availableCapacityKw = Math.max(0, totalProviderCapacityKw - committedCapacityKw);
+    const totalContractedCapacityKw = committedCapacityKw;
     const totalBilledUsd = Math.round(invoices.reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
     const totalPaidUsd = Math.round(invoices.filter((i) => i.status === 'PAID').reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
 
@@ -151,6 +229,9 @@ providersRouter.get(
           connectedCount: customers.length,
           totalGridLoadKw,
           totalContractedCapacityKw,
+          totalProviderCapacityKw,
+          committedCapacityKw,
+          availableCapacityKw,
           totalBilledUsd,
           totalPaidUsd,
         },
@@ -171,38 +252,73 @@ providersRouter.patch(
 
     const org = await prisma.organization.findUnique({
       where: { id: req.tenant.organizationId },
-      select: { id: true, name: true, kind: true },
+      select: { id: true, name: true, kind: true, serviceCities: true, supplyAssets: true },
     });
     if (!org || org.kind !== 'PROVIDER') {
       throw httpError(403, 'NOT_A_PROVIDER', 'Only Electricity Provider organizations can review connection requests');
     }
 
-    const facility = await prisma.facility.findFirst({
-      where: { id: req.params.facilityId, providerId: org.id },
-      include: { providerTariffPlan: true },
-    });
-    if (!facility) {
-      throw httpError(404, 'CONNECTION_REQUEST_NOT_FOUND', 'Connection request not found for this provider');
+    let updated;
+    try {
+      updated = await prisma.$transaction(async (tx) => {
+      const currentProvider = await tx.organization.findUnique({
+        where: { id: org.id },
+        select: { serviceCities: true, supplyAssets: true },
+      });
+      const sourceCapacityKw = declaredProviderCapacityKw(currentProvider?.supplyAssets);
+      const facility = await tx.facility.findFirst({
+        where: { id: req.params.facilityId, providerId: org.id },
+        include: { providerTariffPlan: true },
+      });
+      if (!facility) throw httpError(404, 'CONNECTION_REQUEST_NOT_FOUND', 'Connection request not found for this provider');
+
+      if (parsed.data.status === 'APPROVED') {
+        const servedCityNames = (currentProvider?.serviceCities ?? []).map((city) => city.trim().toLocaleLowerCase());
+        const facilityCity = String(facility.cityName || '').split(',')[0].trim().toLocaleLowerCase();
+        if (servedCityNames.length && !servedCityNames.includes(facilityCity)) {
+          throw httpError(409, 'PROVIDER_DOES_NOT_SERVE_CITY', `This provider has not listed service in ${facility.cityName || 'the facility city'}. Add the city to provider coverage first.`);
+        }
+        if (!facility.providerTariffPlan) {
+          throw httpError(409, 'PROVIDER_PLAN_REQUIRED', 'Choose a provider tariff plan before accepting this facility.');
+        }
+
+        const requestKw = Number(facility.estimatedBaseLoadKw || facility.providerTariffPlan.maxGridCapacityKw);
+        if (requestKw > Number(facility.providerTariffPlan.maxGridCapacityKw) + 0.01) {
+          throw httpError(409, 'PROVIDER_PLAN_CAPACITY_TOO_LOW', `The facility's estimated demand is ${requestKw.toFixed(1)} kW, above the selected plan limit of ${Number(facility.providerTariffPlan.maxGridCapacityKw).toFixed(1)} kW. Select a larger plan.`);
+        }
+
+        const approvedFacilities = await tx.facility.findMany({
+          where: { providerId: org.id, providerConnectionStatus: 'APPROVED', id: { not: facility.id } },
+          include: { providerTariffPlan: true },
+        });
+        const committedKw = approvedFacilities.reduce((sum, connected) => sum + estimatedFacilityReservationKw(connected), 0);
+        const availableKw = Math.max(0, sourceCapacityKw - committedKw);
+        if (requestKw > availableKw + 0.01) {
+          throw httpError(409, 'PROVIDER_CAPACITY_EXCEEDED', `Cannot accept this facility yet: it needs about ${requestKw.toFixed(1)} kW, but only ${availableKw.toFixed(1)} kW remains from the provider's declared supply assets. Add or upgrade provider assets, or free capacity from existing contracts.`);
+        }
+      }
+
+      const updateData = {
+        providerConnectionStatus: parsed.data.status,
+        providerReviewedAt: new Date(),
+      };
+      if (parsed.data.status === 'APPROVED' && facility.providerTariffPlan) {
+        updateData.energyTariff = `${facility.providerTariffPlan.name} ($${facility.providerTariffPlan.shoulderRate}/kWh)`;
+      }
+      return tx.facility.update({
+        where: { id: facility.id },
+        data: updateData,
+        include: { organization: { select: { id: true, name: true } }, providerTariffPlan: true },
+      });
+      }, { isolationLevel: 'Serializable' });
+    } catch (cause) {
+      if (cause?.code === 'P2034') {
+        throw httpError(409, 'PROVIDER_CAPACITY_CHANGED', 'Provider capacity changed while this request was being reviewed. Refresh the page and try again.');
+      }
+      throw cause;
     }
 
-    const updateData = {
-      providerConnectionStatus: parsed.data.status,
-      providerReviewedAt: new Date(),
-    };
-
-    if (parsed.data.status === 'APPROVED' && facility.providerTariffPlan) {
-      updateData.energyTariff = `${facility.providerTariffPlan.name} ($${facility.providerTariffPlan.shoulderRate}/kWh)`;
-      updateData.gridConnection = `3-Phase 400V / ${facility.providerTariffPlan.maxGridCapacityKw} kW Provider Cap`;
-    }
-
-    const updated = await prisma.facility.update({
-      where: { id: facility.id },
-      data: updateData,
-      include: {
-        organization: { select: { id: true, name: true } },
-        providerTariffPlan: true,
-      },
-    });
+    const facility = updated;
 
     await createAlert({
       organizationId: facility.organizationId,
@@ -247,6 +363,10 @@ providersRouter.post(
       data: {
         organizationId: req.tenant.organizationId,
         ...parsed.data,
+        maxGridCapacityKw: req.body.maxGridCapacityKw != null
+          ? parsed.data.maxGridCapacityKw
+          : capacityKwFromAmps(parsed.data.maxGridCapacityAmps, parsed.data.capacityPhase, parsed.data.capacityVoltageV),
+        maxGridCapacityAmps: req.body.maxGridCapacityKw != null ? null : parsed.data.maxGridCapacityAmps,
       },
     });
 

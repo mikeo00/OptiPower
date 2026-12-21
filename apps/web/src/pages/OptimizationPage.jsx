@@ -25,6 +25,7 @@ import {
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
+import { useLocale } from '../lib/LocaleContext.jsx';
 
 const OBJECTIVE_OPTIONS = [
   { value: 'BALANCED', label: 'Balanced (Cost + Peak + Renewables)' },
@@ -59,10 +60,11 @@ const DEFAULT_CONFIG = {
 };
 
 export function OptimizationPage({ role, onNotify }) {
+  const { t } = useLocale();
   const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canManage = role === 'owner' || role === 'manager';
 
-  const [facilityId, setFacilityId] = useState('all');
+  const [facilityId, setFacilityId] = useState(() => new globalThis.URLSearchParams(window.location.search).get('facilityId') || 'all');
   const [data, setData] = useState(null);
   const [selectedRunId, setSelectedRunId] = useState('');
   const [compareRunId, setCompareRunId] = useState('');
@@ -73,7 +75,7 @@ export function OptimizationPage({ role, onNotify }) {
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [error, setError] = useState('');
 
-  useEffect(() => { if (sharedFacilityId) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
+  useEffect(() => { if (sharedFacilityId && !new globalThis.URLSearchParams(window.location.search).has('facilityId')) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
   const loadOptimization = useCallback(async () => {
     setError('');
@@ -198,7 +200,7 @@ export function OptimizationPage({ role, onNotify }) {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
             <Badge tone="warning" dot>ADVISORY SCENARIO ESTIMATES</Badge>
-            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Dispatch Scenario Analysis</h1>
+            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>{t('Dispatch Scenario Analysis')}</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
               Compares a rule-based 24-hour dispatch scenario with the measured baseline. Results are estimates and never control equipment.
             </p>
@@ -243,7 +245,7 @@ export function OptimizationPage({ role, onNotify }) {
           <EmptyState
             icon="optimization"
             title="No optimization scenarios yet"
-            description="No eligible scenario is available. A run requires at least 12 non-simulated readings from the last 7 days or a data-backed hourly forecast."
+            description="A normal run requires at least 12 real, non-simulated readings from the last 7 days or a data-backed hourly forecast. Simulation Lab runs are available separately in development."
             action={canManage && data?.facilities?.length ? <Button variant="primary" onClick={() => setConfigOpen(true)}>Configure & run optimization</Button> : null}
           />
         </Card>
@@ -253,6 +255,7 @@ export function OptimizationPage({ role, onNotify }) {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <Badge tone={STATUS_TONE[activeRun.status] ?? 'neutral'}>{activeRun.status}</Badge>
               <Badge tone="neutral">{activeRun.objective}</Badge>
+              {activeRun.assumptions?.simulationMode && <Badge tone="amber">SIMULATION SANDBOX · NOT OPERATIONAL</Badge>}
               <strong>{activeRun.facility?.name}</strong>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>
                 Demand: {activeRun.assumptions?.demandSource === 'LATEST_FORECAST' ? 'saved hourly forecast' : 'measured hourly pattern'} · Configured solar limit: {activeRun.assumptions?.solarCapacityKw ?? 0} kW · Modeled battery: {activeRun.assumptions?.batteryEnergyKwh ? `${activeRun.assumptions.batteryPowerKw} kW / ${activeRun.assumptions.batteryEnergyKwh} kWh` : 'none (battery energy capacity and charge must be entered in Assets)'}

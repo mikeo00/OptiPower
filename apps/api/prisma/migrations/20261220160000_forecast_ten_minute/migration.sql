@@ -1,0 +1,1 @@
+ALTER TYPE "ForecastGranularity" ADD VALUE IF NOT EXISTS 'TEN_MINUTES';

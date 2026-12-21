@@ -10,6 +10,15 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useLocale } from '../lib/LocaleContext.jsx';
+
+const PROVIDER_SOURCE_OPTIONS = [
+  { value: 'GRID_CONNECTION', label: 'Public utility / grid connection' },
+  { value: 'SOLAR_PANELS', label: 'Solar panels' },
+  { value: 'DIESEL_GENERATOR', label: 'Diesel generator' },
+  { value: 'NATURAL_GAS_GENERATOR', label: 'Gas generator' },
+  { value: 'BATTERY_STORAGE', label: 'Battery storage' },
+];
 
 function spreadMapPositions(items) {
   if (!items.length) return [];
@@ -25,6 +34,7 @@ function spreadMapPositions(items) {
 }
 
 export function ProviderPage({ role, onNotify }) {
+  const { t, locale } = useLocale();
   const canManage = role === 'owner' || role === 'manager';
   const isOwner = role === 'owner';
 
@@ -35,6 +45,12 @@ export function ProviderPage({ role, onNotify }) {
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [serviceCities, setServiceCities] = useState([]);
+  const [serviceCitySearch, setServiceCitySearch] = useState('');
+  const [serviceCityResults, setServiceCityResults] = useState([]);
+  const [searchingCities, setSearchingCities] = useState(false);
+  const [providerAssets, setProviderAssets] = useState([]);
+  const [weatherEstimates, setWeatherEstimates] = useState({});
 
   const [form, setForm] = useState({
     name: '',
@@ -43,7 +59,9 @@ export function ProviderPage({ role, onNotify }) {
     peakRate: '0.26',
     peakStartHour: '16',
     peakEndHour: '21',
-    maxGridCapacityKw: '500',
+    maxGridCapacityAmps: '100',
+    capacityPhase: 'THREE_PHASE',
+    capacityVoltageV: '400',
   });
 
   const currentMonth = new Date().toISOString().slice(0, 7);
@@ -67,12 +85,68 @@ export function ProviderPage({ role, onNotify }) {
     try {
       const res = await apiRequest('/providers/dashboard');
       setData(res);
+      setServiceCities(res.provider?.serviceCities ?? []);
+      setProviderAssets(Array.isArray(res.provider?.supplyAssets) ? res.provider.supplyAssets.map((asset, index) => ({ ...asset, formKey: `provider-source-${index}` })) : []);
+      const estimateResults = await Promise.allSettled((res.connectedFacilities ?? []).map(async (facility) => ({
+        facilityId: facility.id,
+        estimate: (await apiRequest(`/weather/facilities/${facility.id}/estimate`)).estimate,
+      })));
+      setWeatherEstimates(Object.fromEntries(estimateResults.filter((result) => result.status === 'fulfilled').map((result) => [result.value.facilityId, result.value.estimate])));
     } catch (cause) {
       setError(cause.message || 'Unable to load provider dashboard.');
     } finally {
       setLoading(false);
     }
   }, []);
+
+  async function saveServiceAreas(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await apiRequest('/providers/service-areas', { method: 'PATCH', body: { cities: serviceCities } });
+      onNotify?.('Provider service cities updated.');
+      await loadProvider();
+    } catch (cause) {
+      setError(cause.message || 'Unable to update provider service cities.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function searchServiceCities() {
+    if (serviceCitySearch.trim().length < 2) return;
+    setSearchingCities(true);
+    try {
+      const res = await apiRequest(`/weather/locations?q=${encodeURIComponent(serviceCitySearch.trim())}`);
+      setServiceCityResults(res.locations ?? []);
+    } catch (cause) {
+      setError(cause.message || 'Unable to search cities.');
+    } finally {
+      setSearchingCities(false);
+    }
+  }
+
+  function addServiceCity(location) {
+    setServiceCities((current) => current.some((city) => city.toLocaleLowerCase() === location.name.toLocaleLowerCase()) ? current : [...current, location.name]);
+    setServiceCityResults([]);
+    setServiceCitySearch('');
+  }
+
+  async function saveProviderAssets(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await apiRequest('/providers/supply-assets', { method: 'PATCH', body: { assets: providerAssets } });
+      onNotify?.('Provider supply assets updated.');
+      await loadProvider();
+    } catch (cause) {
+      setError(cause.message || 'Unable to save provider supply assets.');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   useEffect(() => {
     loadProvider();
@@ -92,7 +166,9 @@ export function ProviderPage({ role, onNotify }) {
           peakRate: Number(form.peakRate),
           peakStartHour: Number(form.peakStartHour),
           peakEndHour: Number(form.peakEndHour),
-          maxGridCapacityKw: Number(form.maxGridCapacityKw),
+          maxGridCapacityAmps: Number(form.maxGridCapacityAmps),
+          capacityPhase: form.capacityPhase,
+          capacityVoltageV: Number(form.capacityVoltageV),
         },
       });
       setModalOpen(false);
@@ -103,7 +179,9 @@ export function ProviderPage({ role, onNotify }) {
         peakRate: '0.26',
         peakStartHour: '16',
         peakEndHour: '21',
-        maxGridCapacityKw: '500',
+        maxGridCapacityAmps: '100',
+        capacityPhase: 'THREE_PHASE',
+        capacityVoltageV: '400',
       });
       onNotify?.('Provider tariff plan created.');
       await loadProvider();
@@ -250,6 +328,34 @@ export function ProviderPage({ role, onNotify }) {
             </Card>
           </div>
 
+          <Card style={{ padding: 16, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+            <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Declared supply capacity</span><strong style={{ display: 'block', marginTop: 5 }}>{Number(data?.summary?.totalProviderCapacityKw ?? 0).toFixed(1)} kW</strong></div>
+            <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Committed to approved facilities</span><strong style={{ display: 'block', marginTop: 5 }}>{Number(data?.summary?.committedCapacityKw ?? 0).toFixed(1)} kW</strong></div>
+            <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Available for new requests</span><strong style={{ display: 'block', marginTop: 5, color: Number(data?.summary?.availableCapacityKw ?? 0) > 0 ? '#2f713b' : '#b42318' }}>{Number(data?.summary?.availableCapacityKw ?? 0).toFixed(1)} kW</strong></div>
+            <small style={{ color: 'var(--muted)', alignSelf: 'center' }}>A request is accepted only if its estimated demand fits both its plan and uncommitted provider supply.</small>
+          </Card>
+
+          <Card style={{ padding: 18 }}>
+            <h3 style={{ margin: '0 0 6px' }}>{t('Connected facilities')}</h3>
+            <p style={{ margin: '0 0 12px', color: 'var(--muted)', fontSize: 12 }}>{t('Open the provider view of customer meter readings, forecasts, and dispatch recommendations.')}</p>
+            <DataTable
+              columns={[
+                { key: 'facility', label: 'Facility', render: (f) => <span><strong>{f.name}</strong><br /><small style={{ color: 'var(--muted)' }}>{f.organizationName} · {f.cityName || f.address || 'City not set'}</small></span> },
+                { key: 'load', label: t('Latest load'), render: (f) => f.currentLoadKw == null ? t('Waiting for first sample') : <span>{f.currentLoadKw} kW<br /><small style={{ color: 'var(--muted)' }}>{f.currentLoadSource === 'MODELLED' ? 'Simulated from facility configuration' : 'Real meter reading'}</small></span> },
+                { key: 'estimate', label: 'Weather-based estimate', render: (f) => {
+                  const estimate = weatherEstimates[f.id];
+                  if (!estimate?.available || estimate.current?.demandKw == null) return 'Unavailable: set city and facility load details';
+                  const estimated24hKwh = estimate.hourly.reduce((total, point) => total + Number(point.demandKw || 0), 0);
+                  return <span>{estimate.current.scheduleOpen === false ? 'Closed now (outside facility hours)' : `${estimate.current.demandKw.toFixed(1)} kW now`}<br /><small style={{ color: 'var(--muted)' }}>~{estimated24hKwh.toFixed(1)} kWh next 24h · model estimate</small></span>;
+                } },
+                { key: 'tools', label: t('View'), render: (f) => <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}><a className="button button-secondary button-sm" href={`/monitoring?facilityId=${encodeURIComponent(f.id)}`}>{t('Monitoring')}</a><a className="button button-secondary button-sm" href={`/forecasting?facilityId=${encodeURIComponent(f.id)}`}>{t('Forecast')}</a><a className="button button-secondary button-sm" href={`/optimization?facilityId=${encodeURIComponent(f.id)}`}>{t('Optimize')}</a></div> },
+              ]}
+              rows={connected}
+              emptyTitle={t('No connected facilities')}
+              emptyDescription={t('Approved facilities will appear here.')}
+            />
+          </Card>
+
           {data?.pendingRequests?.length > 0 && (
             <Card style={{ padding: 18, borderLeft: '4px solid #d97706' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
@@ -259,9 +365,9 @@ export function ProviderPage({ role, onNotify }) {
               <DataTable
                 columns={[
                   { key: 'org', label: 'Organization', render: (c) => <span><strong>{c.organizationName}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.organizationCategory}</small></span> },
-                  { key: 'fac', label: 'Facility', render: (c) => `${c.name} (${c.facilityType})` },
+                  { key: 'fac', label: 'Facility', render: (c) => <span><strong>{c.name}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.facilityType} · {c.cityName || c.address || 'City not set'} · estimated need {c.estimatedDemandAmps == null ? '—' : `${c.estimatedDemandAmps} A`}</small></span> },
                   { key: 'plan', label: 'Requested Plan', render: (c) => <Badge tone="muted">{c.tariffPlanName}</Badge> },
-                  { key: 'load', label: 'Latest recorded load', render: (c) => c.currentLoadKw == null ? 'No recent meter data' : `${c.currentLoadKw} kW` },
+                  { key: 'load', label: 'Estimated request', render: (c) => `${Number(c.estimatedRequestKw || 0).toFixed(1)} kW${c.estimatedDemandAmps == null ? '' : ` · ${c.estimatedDemandAmps} A`}` },
                   {
                     key: 'decision',
                     label: '',
@@ -277,6 +383,39 @@ export function ProviderPage({ role, onNotify }) {
               />
             </Card>
           )}
+
+          <Card style={{ padding: 18 }}>
+            <h3 style={{ margin: '0 0 8px' }}>{t('Cities you serve')}</h3>
+            <p style={{ margin: '0 0 12px', color: 'var(--muted)', fontSize: 12 }}>Find each city with the location lookup and add it to your coverage area. Facilities outside these cities will not see your provider in their selector.</p>
+            <form onSubmit={saveServiceAreas} style={{ display: 'grid', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
+                <TextInput label={t('Search a city')} placeholder={locale === 'ar' ? 'بيروت' : 'Beirut'} value={serviceCitySearch} onChange={(e) => setServiceCitySearch(e.target.value)} style={{ flex: '1 1 260px' }} />
+                <Button type="button" onClick={searchServiceCities} disabled={searchingCities || serviceCitySearch.trim().length < 2}>{searchingCities ? (locale === 'ar' ? 'جارٍ البحث…' : 'Searching…') : t('Find city')}</Button>
+                <Button variant="primary" type="submit" disabled={saving}>{saving ? (locale === 'ar' ? 'جارٍ الحفظ…' : 'Saving…') : t('Save coverage')}</Button>
+              </div>
+              {serviceCityResults.length > 0 && <div style={{ display: 'grid', gap: 6 }}>{serviceCityResults.map((location) => <button key={`${location.name}-${location.latitude}-${location.longitude}`} type="button" className="button button-plain button-sm" onClick={() => addServiceCity(location)} style={{ justifyContent: 'flex-start' }}>{[location.name, location.admin1, location.country].filter(Boolean).join(', ')}</button>)}</div>}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{serviceCities.length ? serviceCities.map((city) => <button key={city} type="button" className="button button-plain button-sm" onClick={() => setServiceCities((current) => current.filter((item) => item !== city))} aria-label={`Remove ${city}`}>{city} ×</button>) : <small style={{ color: 'var(--muted)' }}>No cities selected. Facilities will not find this provider by location.</small>}</div>
+            </form>
+          </Card>
+
+          <Card style={{ padding: 18 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div><h3 style={{ margin: '0 0 4px' }}>{t('Provider supply assets')}</h3><p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>{locale === 'ar' ? 'أدرج المصادر التي يستطيع مزوّدك تشغيلها فعلياً. يتغير إنتاج الطاقة الشمسية مع الطقس.' : 'List sources your company can actually dispatch. Solar output follows facility weather; generators are only counted if listed here.'}</p></div>
+              <Button onClick={() => setProviderAssets((current) => [...current, { formKey: `provider-source-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${current.length}`}`, name: `${locale === 'ar' ? 'مصدر' : 'Source'} ${current.length + 1}`, assetType: 'DIESEL_GENERATOR', capacityAmps: 100, phase: 'THREE_PHASE', voltageV: 400 }])}>{t('Add source')}</Button>
+            </div>
+            <form onSubmit={saveProviderAssets} style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+              {providerAssets.map((asset, index) => <div key={asset.formKey ?? `provider-source-${index}`} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, alignItems: 'end' }}>
+                <TextInput label={t('Name')} value={asset.name ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, name: e.target.value } : item))} />
+                <Select label={t('Source type')} value={asset.assetType} options={PROVIDER_SOURCE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, assetType: e.target.value } : item))} />
+                <TextInput label={t('Capacity (A)')} type="number" min="0.1" step="0.1" value={asset.capacityAmps ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, capacityAmps: Number(e.target.value) } : item))} />
+                <Select label={t('Phase')} value={asset.phase ?? 'THREE_PHASE'} options={[{ value: 'SINGLE_PHASE', label: t('Single phase') }, { value: 'THREE_PHASE', label: t('Three phase') }]} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, phase: e.target.value } : item))} />
+                <TextInput label={t('Voltage (V)')} type="number" min="1" value={asset.voltageV ?? 400} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, voltageV: Number(e.target.value) } : item))} />
+                <Button variant="plain" onClick={() => setProviderAssets((current) => current.filter((_, i) => i !== index))}>{t('Remove')}</Button>
+              </div>)}
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>{locale === 'ar' ? 'يمكن إضافة البطاريات دون ألواح شمسية. لا توجد بيانات شحن مباشرة، لذلك يُقدّر التزويد من السعة المعلنة.' : 'Batteries can be listed without solar. Their charge and duration are not connected to a live battery system, so battery supply is estimated from its declared capacity.'}</p>
+              <div><Button variant="primary" type="submit" disabled={saving}>{saving ? (locale === 'ar' ? 'جارٍ الحفظ…' : 'Saving…') : t('Save supply assets')}</Button></div>
+            </form>
+          </Card>
 
           <Card style={{ padding: 18 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
@@ -312,7 +451,7 @@ export function ProviderPage({ role, onNotify }) {
             <DataTable
               columns={[
                 { key: 'org', label: 'Organization', render: (c) => <span><strong>{c.organizationName}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.organizationCategory}</small></span> },
-                { key: 'fac', label: 'Facility', render: (c) => <span><strong>{c.name}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.facilityType} · {c.address || '—'}</small></span> },
+                { key: 'fac', label: 'Facility', render: (c) => <span><strong>{c.name}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.facilityType} · {c.cityName || c.address || 'City not set'} · estimated need {c.estimatedDemandAmps == null ? '—' : `${c.estimatedDemandAmps} A`}</small></span> },
                 { key: 'plan', label: 'Tariff Plan', render: (c) => <Badge tone="muted">{c.tariffPlanName}</Badge> },
                 { key: 'load', label: 'Latest recorded load', render: (c) => <strong>{c.currentLoadKw == null ? 'No recent reading' : `${c.currentLoadKw} kW`}</strong> },
                 { key: 'bill', label: 'Last 30 Days', render: (c) => c.estimatedMonthlyKwh == null ? 'No recent meter data' : `${c.estimatedMonthlyKwh.toLocaleString()} kWh ($${c.estimatedMonthlyBillUsd})` },
@@ -374,7 +513,7 @@ export function ProviderPage({ role, onNotify }) {
                 { key: 'name', label: 'Plan Name', render: (p) => <strong>{p.name}</strong> },
                 { key: 'rates', label: 'Off-Peak / Shoulder / Peak', render: (p) => `$${p.offPeakRate} / $${p.shoulderRate} / $${p.peakRate} per kWh` },
                 { key: 'window', label: 'Peak Window', render: (p) => `${String(p.peakStartHour).padStart(2, '0')}:00–${String(p.peakEndHour).padStart(2, '0')}:00` },
-                { key: 'cap', label: 'Max Capacity', render: (p) => `${p.maxGridCapacityKw} kW` },
+                { key: 'cap', label: 'Contract limit', render: (p) => p.maxGridCapacityAmps ? `${p.maxGridCapacityAmps} A (${Number(p.maxGridCapacityKw).toFixed(1)} kW est.)` : `${p.maxGridCapacityKw} kW (legacy)` },
                 { key: 'count', label: 'Connected Sites', render: (p) => p._count?.facilities ?? 0 },
                 {
                   key: 'action',
@@ -401,8 +540,13 @@ export function ProviderPage({ role, onNotify }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             <TextInput label="Peak start hr" type="number" min="0" max="23" value={form.peakStartHour} onChange={(e) => setForm({ ...form, peakStartHour: e.target.value })} />
             <TextInput label="Peak end hr" type="number" min="0" max="23" value={form.peakEndHour} onChange={(e) => setForm({ ...form, peakEndHour: e.target.value })} />
-            <TextInput label="Max capacity (kW)" type="number" min="10" value={form.maxGridCapacityKw} onChange={(e) => setForm({ ...form, maxGridCapacityKw: e.target.value })} />
+            <TextInput label="Contract limit (amps)" type="number" min="1" value={form.maxGridCapacityAmps} onChange={(e) => setForm({ ...form, maxGridCapacityAmps: e.target.value })} />
           </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Select label="Contract phase" value={form.capacityPhase} onChange={(e) => setForm({ ...form, capacityPhase: e.target.value })} options={[{ value: 'SINGLE_PHASE', label: 'Single phase' }, { value: 'THREE_PHASE', label: 'Three phase' }]} />
+            <TextInput label="Voltage (V)" type="number" min="1" value={form.capacityVoltageV} onChange={(e) => setForm({ ...form, capacityVoltageV: e.target.value })} />
+          </div>
+          <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>This is the provider’s contracted maximum. Facility demand is estimated separately from its room, equipment, and HVAC configuration.</p>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
             <Button type="submit" variant="primary" disabled={saving}>{saving ? 'Saving…' : 'Create plan'}</Button>

@@ -10,7 +10,7 @@ export const forecastingRouter = Router();
 
 const runForecastSchema = z.object({
   facilityId: z.string().min(1),
-  granularity: z.enum(['HOURLY', 'DAILY']).default('HOURLY'),
+  granularity: z.enum(['TEN_MINUTES', 'HOURLY', 'DAILY']).default('TEN_MINUTES'),
   horizonCount: z.coerce.number().int().min(4).max(72).optional(),
   algorithm: z
     .enum(['SEASONAL_MOVING_AVG', 'EXPONENTIAL_SMOOTHING'])
@@ -23,23 +23,28 @@ forecastingRouter.get(
   '/',
   requireRole('OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN'),
   asyncHandler(async (req, res) => {
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
+    const isProvider = org?.kind === 'PROVIDER';
+    const facilityWhere = isProvider
+      ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
+      : { organizationId: req.tenant.organizationId };
     const facilityId = typeof req.query.facilityId === 'string' && req.query.facilityId !== 'all'
       ? req.query.facilityId
       : undefined;
     const granularity =
-      req.query.granularity === 'HOURLY' || req.query.granularity === 'DAILY'
+      ['TEN_MINUTES', 'HOURLY', 'DAILY'].includes(req.query.granularity)
         ? req.query.granularity
         : undefined;
 
     const [facilities, runs] = await Promise.all([
       prisma.facility.findMany({
-        where: { organizationId: req.tenant.organizationId },
+        where: facilityWhere,
         select: { id: true, name: true, facilityType: true, energyTariff: true },
         orderBy: { name: 'asc' },
       }),
       prisma.forecastRun.findMany({
         where: {
-          organizationId: req.tenant.organizationId,
+          ...(isProvider ? { facility: { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' } } : { organizationId: req.tenant.organizationId }),
           origin: { not: 'SIMULATED' },
           ...(facilityId ? { facilityId } : {}),
           ...(granularity ? { granularity } : {}),
@@ -74,7 +79,10 @@ forecastingRouter.get(
     const run = await prisma.forecastRun.findFirst({
       where: {
         id: req.params.runId,
-        organizationId: req.tenant.organizationId,
+        OR: [
+          { organizationId: req.tenant.organizationId },
+          { facility: { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' } },
+        ],
       },
       include: {
         facility: { select: { id: true, name: true, energyTariff: true } },
@@ -97,22 +105,25 @@ forecastingRouter.post(
       throw httpError(400, 'INVALID_FORECAST_REQUEST', 'Provide valid forecasting parameters');
     }
 
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
     const facility = await prisma.facility.findFirst({
       where: {
         id: parsed.data.facilityId,
-        organizationId: req.tenant.organizationId,
+        ...(org?.kind === 'PROVIDER'
+          ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
+          : { organizationId: req.tenant.organizationId }),
       },
-      select: { id: true, name: true },
+      select: { id: true, name: true, organizationId: true },
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
     const horizonCount =
-      parsed.data.horizonCount ?? (parsed.data.granularity === 'DAILY' ? 14 : 24);
+      parsed.data.horizonCount ?? (parsed.data.granularity === 'DAILY' ? 14 : parsed.data.granularity === 'TEN_MINUTES' ? 6 : 24);
     const algoMeta = FORECAST_ALGORITHMS[parsed.data.algorithm];
 
     const run = await prisma.forecastRun.create({
       data: {
-        organizationId: req.tenant.organizationId,
+        organizationId: facility.organizationId,
         facilityId: facility.id,
         requestedById: req.auth.userId,
         granularity: parsed.data.granularity,
@@ -180,6 +191,7 @@ forecastingRouter.post(
     for (const pt of run.points) {
       const key = new Date(pt.targetAt);
       if (run.granularity === 'DAILY') key.setUTCHours(0, 0, 0, 0);
+      else if (run.granularity === 'TEN_MINUTES') key.setUTCMinutes(Math.floor(key.getUTCMinutes() / 10) * 10, 0, 0);
       else key.setUTCMinutes(0, 0, 0);
       const bucket = bucketMap.get(key.toISOString());
       if (bucket) {
