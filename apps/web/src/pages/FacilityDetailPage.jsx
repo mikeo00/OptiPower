@@ -142,7 +142,11 @@ export function FacilityDetailPage() {
                   <Tooltip />
                   <Legend />
                   <Area type="monotone" dataKey="consumptionKwh" name="Total (kWh)" stroke="#059669" fill="#a7f3d0" />
-                  <Area type="monotone" dataKey="solarKwh" name="Solar (kWh)" stroke="#0284c7" fill="#bae6fd" />
+                  {history.some((point) => point.solarKwh > 0) && <Area type="monotone" dataKey="solarKwh" name="Solar (kWh)" stroke="#0284c7" fill="#bae6fd" />}
+                  {history.some((point) => point.batteryKwh > 0) && <Area type="monotone" dataKey="batteryKwh" name="Battery (kWh)" stroke="#34d399" fill="#a7f3d0" />}
+                  {history.some((point) => point.generatorKwh > 0) && <Area type="monotone" dataKey="generatorKwh" name="Generator (kWh)" stroke="#f59e0b" fill="#fde68a" />}
+                  {history.some((point) => point.gridKwh > 0) && <Area type="monotone" dataKey="gridKwh" name="Grid (kWh)" stroke="#64748b" fill="#cbd5e1" />}
+                  {history.some((point) => point.unattributedKwh > 0) && <Area type="monotone" dataKey="unattributedKwh" name="Source not recorded (kWh)" stroke="#94a3b8" fill="#e2e8f0" />}
                 </AreaChart>
               </ResponsiveContainer>
             </div> : <p className="widget-kpi-sub">No recorded readings in the last 14 days.</p>}

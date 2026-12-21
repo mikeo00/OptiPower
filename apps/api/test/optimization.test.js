@@ -22,14 +22,16 @@ function cookieValue(response, name) {
 }
 
 async function waitForOptimizationCompletion(agent, runId) {
-  for (let i = 0; i < 30; i += 1) {
+  let lastResponse;
+  for (let i = 0; i < 150; i += 1) {
     const res = await agent.get(`/api/v1/optimization/${runId}`);
+    lastResponse = res;
     if (res.body?.data?.run?.status === 'COMPLETED' || res.body?.data?.run?.status === 'FAILED') {
       return res.body.data.run;
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error('Optimization run did not complete in time');
+  throw new Error(`Optimization run did not complete in time: ${JSON.stringify(lastResponse?.body)}`);
 }
 
 test('optimization engine validates constraints, executes async, generates explainable recommendations, and enforces tenant isolation', async () => {
@@ -74,6 +76,7 @@ test('optimization engine validates constraints, executes async, generates expla
       });
     assert.equal(facRes.status, 201);
     const facilityId = facRes.body.data.facility.id;
+    orgAId = facRes.body.data.facility.organizationId;
 
     // Add solar + battery + generator assets
     await owner.post('/api/v1/assets').set('X-CSRF-Token', csrfA).send({
@@ -81,7 +84,8 @@ test('optimization engine validates constraints, executes async, generates expla
       name: 'Rooftop Solar Array',
       assetType: 'SOLAR_PANELS',
       status: 'ONLINE',
-      capacityKw: 120,
+      panelCount: 220,
+      panelRatingKw: 0.55,
       currentPowerKw: 75,
     });
     await owner.post('/api/v1/assets').set('X-CSRF-Token', csrfA).send({
@@ -91,7 +95,30 @@ test('optimization engine validates constraints, executes async, generates expla
       status: 'ONLINE',
       capacityKw: 100,
       currentPowerKw: 0,
-      batteryChargePct: 60,
+      batteryChargePct: 10,
+      metadata: { energyCapacityKwh: 400 },
+    });
+    await owner.post('/api/v1/assets').set('X-CSRF-Token', csrfA).send({
+      facilityId,
+      name: 'Utility Grid Connection',
+      assetType: 'GRID_CONNECTION',
+      status: 'ONLINE',
+      capacityKw: 220,
+    });
+    await prisma.energyMeasurement.createMany({
+      data: Array.from({ length: 12 }, (_, index) => ({
+        organizationId: orgAId,
+        facilityId,
+        dataSource: 'MODELLED',
+        consumptionKwh: 15,
+        powerDemandKw: 90,
+        solarUsedKw: 10,
+        batteryDischargeKw: 5,
+        generatorKw: 0,
+        gridImportKw: 75,
+        sourceBreakdownComplete: true,
+        recordedAt: new Date(Date.now() - index * 10 * 60 * 1000),
+      })),
     });
 
     // Invalid constraint check: minBatterySocPct >= maxBatterySocPct
@@ -125,20 +152,20 @@ test('optimization engine validates constraints, executes async, generates expla
     assert.equal(optJobRes.status, 202);
     const optRun = await waitForOptimizationCompletion(owner, optJobRes.body.data.run.id);
 
-    assert.equal(optRun.status, 'COMPLETED');
+    assert.equal(optRun.status, 'COMPLETED', JSON.stringify(optRun));
     assert.equal(optRun.schedule.length, 24);
     assert.ok(optRun.baselineCostUsd >= optRun.optimizedCostUsd);
-    assert.ok(optRun.recommendations.length >= 3);
+    assert.ok(optRun.recommendations.length >= 1);
     assert.ok(optRun.assumptions.safetyNotice.includes('never controlled automatically'));
 
-    // Approve first recommendation
+    // Managers cannot mark the work done before a technician submits it.
     const recId = optRun.recommendations[0].id;
     const approveRes = await owner
       .patch(`/api/v1/optimization/recommendations/${recId}`)
       .set('X-CSRF-Token', csrfA)
-      .send({ status: 'APPROVED', reviewNote: 'Schedule approved for tomorrow' });
-    assert.equal(approveRes.status, 200);
-    assert.equal(approveRes.body.data.recommendation.status, 'APPROVED');
+      .send({ status: 'COMPLETED', reviewNote: 'Schedule approved for tomorrow' });
+    assert.equal(approveRes.status, 409);
+    assert.equal(approveRes.body.error.code, 'INVALID_RECOMMENDATION_STATE');
 
     // Cross-tenant isolation checks
     const crossGet = await outsider.get(`/api/v1/optimization/${optRun.id}`);

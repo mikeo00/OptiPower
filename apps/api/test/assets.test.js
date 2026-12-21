@@ -72,7 +72,8 @@ test('energy asset CRUD, diagram persistence, and cross-tenant isolation', async
         name: 'Roof PV Array 1',
         assetType: 'SOLAR_PANELS',
         status: 'ONLINE',
-        capacityKw: 200,
+        panelCount: 364,
+        panelRatingKw: 0.55,
         currentPowerKw: 135,
       });
     assert.equal(createdAsset.status, 201);
@@ -81,7 +82,7 @@ test('energy asset CRUD, diagram persistence, and cross-tenant isolation', async
     // Get asset history
     const detail = await owner.get(`/api/v1/assets/${assetId}`);
     assert.equal(detail.status, 200);
-    assert.equal(detail.body.data.history.length, 12);
+    assert.equal(detail.body.data.history.length, 0);
 
     // Save diagram
     const saveDiagram = await owner
@@ -90,19 +91,19 @@ test('energy asset CRUD, diagram persistence, and cross-tenant isolation', async
       .send({
         nodes: [
           {
-            id: 'n1',
+            id: assetId,
             type: 'energyAsset',
             position: { x: 100, y: 120 },
             data: { label: 'Solar', assetType: 'SOLAR_PANELS', status: 'ONLINE', capacityKw: 200, currentPowerKw: 135 },
           },
           {
-            id: 'n2',
+            id: 'diagram-node-n2',
             type: 'energyAsset',
             position: { x: 380, y: 120 },
-            data: { label: 'Main Bus', assetType: 'MAIN_DISTRIBUTION', status: 'ONLINE', capacityKw: 400, currentPowerKw: 135 },
+            data: { diagramOnly: true, label: 'Main Bus', assetType: 'MAIN_DISTRIBUTION', status: 'ONLINE', capacityKw: 400, currentPowerKw: 135 },
           },
         ],
-        edges: [{ id: 'e1', source: 'n1', target: 'n2', animated: true, label: '135 kW →' }],
+        edges: [{ id: 'e1', source: assetId, target: 'diagram-node-n2', animated: true, label: '135 kW →' }],
       });
     assert.equal(saveDiagram.status, 200);
     assert.equal(saveDiagram.body.data.diagram.nodes.length, 2);

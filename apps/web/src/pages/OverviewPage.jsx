@@ -261,7 +261,7 @@ export function OverviewPage({ onNotify }) {
       case 'kpi-renewable-share':
         return (
           <div className="widget-kpi">
-            <div className="widget-kpi-value widget-kpi-value-accent">{overview.dataAvailable ? `${kpis.renewableSharePct}%` : '—'}</div>
+            <div className="widget-kpi-value widget-kpi-value-accent">{kpis.renewableSharePct == null ? '—' : `${kpis.renewableSharePct}%`}</div>
             <span className="widget-kpi-sub">
               Solar: {kpis.solarKwh.toLocaleString()} kWh
             </span>
@@ -270,7 +270,7 @@ export function OverviewPage({ onNotify }) {
       case 'kpi-grid-dependency':
         return (
           <div className="widget-kpi">
-            <div className="widget-kpi-value">{overview.dataAvailable ? `${kpis.gridDependencyPct}%` : '—'}</div>
+            <div className="widget-kpi-value">{kpis.gridDependencyPct == null ? '—' : `${kpis.gridDependencyPct}%`}</div>
             <span className="widget-kpi-sub">
               Grid: {kpis.gridKwh.toLocaleString()} kWh · Generator: {(kpis.generatorKwh ?? 0).toLocaleString()} kWh
             </span>
@@ -289,7 +289,7 @@ export function OverviewPage({ onNotify }) {
         return (
           <div className="widget-kpi">
             <div className="widget-kpi-value">
-              {overview.dataAvailable ? `${kpis.carbonEmissionsKg.toLocaleString()} kg` : '—'}
+              {kpis.carbonEmissionsKg == null ? '—' : `${kpis.carbonEmissionsKg.toLocaleString()} kg`}
             </div>
               <span className="widget-kpi-sub">Estimated from grid import</span>
           </div>
@@ -364,36 +364,44 @@ export function OverviewPage({ onNotify }) {
                 <YAxis tick={{ fontSize: 12 }} />
                 <Tooltip />
                 <Legend onClick={(e) => toggleSeries(e.dataKey)} />
-                <Bar
+                {series.consumption.some((point) => point.solarKwh > 0) && <Bar
                   dataKey="solarKwh"
                   name="Solar (kWh)"
                   stackId="energy"
                   fill="#10b981"
                   hide={Boolean(hiddenSeries.solarKwh)}
-                />
-                <Bar
+                />}
+                {series.consumption.some((point) => point.batteryKwh > 0) && <Bar
                   dataKey="batteryKwh"
                   name="Battery (kWh)"
                   stackId="energy"
                   fill="#34d399"
                   hide={Boolean(hiddenSeries.batteryKwh)}
-                />
-                <Bar
+                />}
+                {series.consumption.some((point) => point.generatorKwh > 0) && <Bar
                   dataKey="generatorKwh"
                   name="Generator (kWh)"
                   stackId="energy"
                   fill="#f59e0b"
                   hide={Boolean(hiddenSeries.generatorKwh)}
-                />
-                <Bar
+                />}
+                {series.consumption.some((point) => point.gridKwh > 0) && <Bar
                   dataKey="gridKwh"
                   name="Grid (kWh)"
                   stackId="energy"
                   fill="#64748b"
                   hide={Boolean(hiddenSeries.gridKwh)}
-                />
+                />}
+                {series.consumption.some((point) => point.unattributedKwh > 0) && <Bar
+                  dataKey="unattributedKwh"
+                  name="Source not recorded (kWh)"
+                  stackId="energy"
+                  fill="#94a3b8"
+                  hide={Boolean(hiddenSeries.unattributedKwh)}
+                />}
               </BarChart>
             </ResponsiveContainer>
+            {kpis.unattributedKwh > 0 && <p className="widget-kpi-sub">Some readings don’t say which source supplied the power. That energy is shown as unallocated and isn’t counted as grid.</p>}
           </div>
         );
       case 'chart-forecast-comparison':

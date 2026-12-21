@@ -60,3 +60,30 @@ export async function createAlert({
   broadcastOrgEvent(app, organizationId, 'alert:created', alert);
   return alert;
 }
+
+export async function createPowerOutageAlert({
+  organizationId,
+  facilityId,
+  demandKw,
+  unservedKw,
+  recordedAt = new Date(),
+  createdById = null,
+  app = null,
+}) {
+  const activeAlert = await prisma.alert.findFirst({
+    where: { organizationId, facilityId, category: 'POWER_OUTAGE', status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
+    select: { id: true },
+  });
+  if (activeAlert) return activeAlert;
+  return createAlert({
+    organizationId,
+    facilityId,
+    category: 'POWER_OUTAGE',
+    severity: 'CRITICAL',
+    title: 'Facility power outage',
+    message: `Available modeled supply could not cover ${Number(unservedKw).toFixed(1)} kW of the facility’s ${Number(demandKw).toFixed(1)} kW demand at ${new Date(recordedAt).toLocaleString()}. Review the configured sources and equipment status.`,
+    metadata: { demandKw, unservedKw, recordedAt: new Date(recordedAt).toISOString(), modeled: true },
+    createdById,
+    app,
+  });
+}

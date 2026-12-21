@@ -194,12 +194,21 @@ supportRouter.post(
       if (!member) throw httpError(404, 'ASSIGNEE_NOT_FOUND', 'Assignee is not a member of this organization');
     }
 
+    const alertId = parsed.data.alertId || null;
+    if (alertId) {
+      const alert = await prisma.alert.findFirst({
+        where: { id: alertId, organizationId: req.tenant.organizationId },
+        select: { id: true },
+      });
+      if (!alert) throw httpError(404, 'ALERT_NOT_FOUND', 'Alert not found in this organization');
+    }
+
     const ticket = await prisma.supportTicket.create({
       data: {
         organizationId: req.tenant.organizationId,
         targetOrganizationId,
         facilityId,
-        alertId: parsed.data.alertId ?? null,
+        alertId,
         assignedToId,
         createdById: req.auth.userId,
         subject: parsed.data.subject,
@@ -344,15 +353,22 @@ supportRouter.post(
       }),
     ]);
 
-    broadcastOrgEvent(req.app, ticket.organizationId, 'support:message', {
-      ticketId: ticket.id,
-      message,
-    });
-    if (ticket.targetOrganizationId) {
-      broadcastOrgEvent(req.app, ticket.targetOrganizationId, 'support:message', {
+    if (isInternalNote) {
+      broadcastOrgEvent(req.app, req.tenant.organizationId, 'support:message', {
         ticketId: ticket.id,
         message,
       });
+    } else {
+      broadcastOrgEvent(req.app, ticket.organizationId, 'support:message', {
+        ticketId: ticket.id,
+        message,
+      });
+      if (ticket.targetOrganizationId) {
+        broadcastOrgEvent(req.app, ticket.targetOrganizationId, 'support:message', {
+          ticketId: ticket.id,
+          message,
+        });
+      }
     }
 
     res.status(201).json({ success: true, data: { message } });

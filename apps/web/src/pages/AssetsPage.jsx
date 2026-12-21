@@ -68,6 +68,23 @@ function statusTone(status) {
   return 'neutral';
 }
 
+function assetConditionSummary(asset) {
+  const details = [];
+  const metadata = asset.metadata ?? {};
+  if (metadata.commissionedOn && Number(metadata.serviceLifeYears) > 0) {
+    const expiry = new Date(metadata.commissionedOn);
+    expiry.setFullYear(expiry.getFullYear() + Number(metadata.serviceLifeYears));
+    const days = Math.ceil((expiry.getTime() - Date.now()) / 86400000);
+    details.push(days <= 0 ? 'Service life reached' : `${days} days to service-life date`);
+  }
+  if (['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) && metadata.fuelLevelLitres != null) {
+    const percent = metadata.fuelCapacityLitres > 0 ? Math.round(Number(metadata.fuelLevelLitres) / Number(metadata.fuelCapacityLitres) * 100) : null;
+    details.push(`${metadata.fuelLevelLitres} L${percent == null ? '' : ` (${percent}%)`}`);
+  }
+  if (asset.assetType === 'BATTERY_STORAGE' && asset.batteryChargePct != null) details.push(`${asset.batteryChargePct}% charge`);
+  return details.join(' · ') || 'No service or fuel details';
+}
+
 function EnergyAssetNode({ data, selected }) {
   const meta = TYPE_META[data.assetType] ?? { short: 'AST', tone: 'neutral', label: 'Asset' };
   const inactive = data.status === 'OFFLINE' || data.status === 'FAULT';
@@ -84,8 +101,13 @@ function EnergyAssetNode({ data, selected }) {
       </div>
       <div className="flow-node-title">{data.label}</div>
       <div className="flow-node-metrics">
-        <span>Configured {Number(data.currentPowerKw || 0)} kW</span>
-        <small>/ {Number(data.capacityKw || 0)} kW cap</small>
+        {data.assetType === 'SOLAR_PANELS' ? <>
+          <span>Configured {Number(data.capacityKw || 0)} kW</span>
+          <small>panel nameplate capacity</small>
+        </> : <>
+          <span>Configured {Number(data.currentPowerKw || 0)} kW</span>
+          <small>/ {Number(data.capacityKw || 0)} kW cap</small>
+        </>}
       </div>
       {data.assetType === 'BATTERY_STORAGE' && (
         <div className="flow-battery-bar" title={`Charge: ${data.batteryChargePct ?? 0}%`}>
@@ -397,9 +419,16 @@ const EMPTY_ASSET_FORM = {
   assetType: 'SOLAR_PANELS',
   status: 'ONLINE',
   capacityKw: '',
+  solarPanelCount: '1',
+  solarPanelRatingKw: '0.55',
   currentPowerKw: '',
   batteryChargePct: '',
   batteryEnergyKwh: '',
+  commissionedOn: '',
+  serviceLifeYears: '25',
+  fuelCapacityLitres: '',
+  fuelLevelLitres: '',
+  fuelRateLitresPerHour: '',
   dailyOperatingHours: '8',
   loadCategory: 'GENERAL',
 };
@@ -474,9 +503,16 @@ export function AssetsPage({ role, onNotify }) {
       assetType: asset.assetType,
       status: asset.status,
       capacityKw: String(asset.capacityKw),
+      solarPanelCount: String(asset.metadata?.panelCount ?? Math.max(1, Math.round(Number(asset.capacityKw || 0) / Number(asset.metadata?.panelRatingKw || 0.55)))),
+      solarPanelRatingKw: String(asset.metadata?.panelRatingKw ?? '0.55'),
       currentPowerKw: String(asset.currentPowerKw),
       batteryChargePct: asset.batteryChargePct != null ? String(asset.batteryChargePct) : '',
       batteryEnergyKwh: asset.metadata?.energyCapacityKwh != null ? String(asset.metadata.energyCapacityKwh) : '',
+      commissionedOn: asset.metadata?.commissionedOn ?? '',
+      serviceLifeYears: String(asset.metadata?.serviceLifeYears ?? (asset.assetType === 'BATTERY_STORAGE' ? 10 : 25)),
+      fuelCapacityLitres: asset.metadata?.fuelCapacityLitres != null ? String(asset.metadata.fuelCapacityLitres) : '',
+      fuelLevelLitres: asset.metadata?.fuelLevelLitres != null ? String(asset.metadata.fuelLevelLitres) : '',
+      fuelRateLitresPerHour: asset.metadata?.fuelRateLitresPerHour != null ? String(asset.metadata.fuelRateLitresPerHour) : '',
       dailyOperatingHours: asset.metadata?.dailyOperatingHours != null ? String(asset.metadata.dailyOperatingHours) : '8',
       loadCategory: asset.metadata?.loadCategory ?? 'GENERAL',
     });
@@ -493,12 +529,19 @@ export function AssetsPage({ role, onNotify }) {
         name: form.name,
         assetType: form.assetType,
         status: form.status,
-        capacityKw: Number(form.capacityKw),
-        currentPowerKw: Number(form.currentPowerKw),
+        capacityKw: form.assetType === 'SOLAR_PANELS' ? Number(form.solarPanelCount) * Number(form.solarPanelRatingKw) : Number(form.capacityKw),
+        ...(form.assetType === 'SOLAR_PANELS' ? { panelCount: Number(form.solarPanelCount), panelRatingKw: Number(form.solarPanelRatingKw) } : {}),
+        currentPowerKw: form.assetType === 'SOLAR_PANELS' ? 0 : Number(form.currentPowerKw),
         batteryChargePct:
           form.assetType === 'BATTERY_STORAGE' ? Number(form.batteryChargePct) : null,
         metadata: {
           ...(editingAsset?.metadata ?? {}),
+          ...(form.commissionedOn ? { commissionedOn: form.commissionedOn } : {}),
+          ...(form.serviceLifeYears !== '' ? { serviceLifeYears: Number(form.serviceLifeYears) } : {}),
+          ...(['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType) && form.fuelCapacityLitres !== '' ? { fuelCapacityLitres: Number(form.fuelCapacityLitres) } : {}),
+          ...(['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType) && form.fuelLevelLitres !== '' ? { fuelLevelLitres: Number(form.fuelLevelLitres) } : {}),
+          ...(['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType) && form.fuelRateLitresPerHour !== '' ? { fuelRateLitresPerHour: Number(form.fuelRateLitresPerHour) } : {}),
+          ...(form.assetType === 'SOLAR_PANELS' ? { panelCount: Number(form.solarPanelCount), panelRatingKw: Number(form.solarPanelRatingKw) } : {}),
           ...(form.assetType === 'BATTERY_STORAGE' && form.batteryEnergyKwh !== '' ? { energyCapacityKwh: Number(form.batteryEnergyKwh) } : {}),
           ...(form.assetType === 'EQUIPMENT_LOAD' ? { dailyOperatingHours: Number(form.dailyOperatingHours) } : {}),
           ...(form.assetType === 'EQUIPMENT_LOAD' ? { loadCategory: form.loadCategory } : {}),
@@ -551,7 +594,14 @@ export function AssetsPage({ role, onNotify }) {
       label: 'Status',
       render: (a) => <Badge tone={statusTone(a.status)}>{a.status}</Badge>,
     },
-    { key: 'power', label: 'Configured power / capacity', render: (a) => `${a.currentPowerKw} / ${a.capacityKw} kW` },
+    {
+      key: 'power',
+      label: 'Configured capacity',
+      render: (a) => a.assetType === 'SOLAR_PANELS' && a.metadata?.panelCount && a.metadata?.panelRatingKw
+        ? `${a.metadata.panelCount} × ${a.metadata.panelRatingKw} kW = ${Number(a.capacityKw || 0)} kW`
+        : `${Number(a.capacityKw || 0)} kW`,
+    },
+    { key: 'condition', label: 'Service / fuel / charge', render: (a) => assetConditionSummary(a) },
     {
       key: 'actions',
       label: '',
@@ -564,6 +614,7 @@ export function AssetsPage({ role, onNotify }) {
       ),
     },
   ];
+  const facilityAssets = assets.filter((asset) => asset.facilityId === selectedFacilityId);
 
   return (
     <div className="facilities-page">
@@ -595,7 +646,7 @@ export function AssetsPage({ role, onNotify }) {
           onChange={setTab}
           tabs={[
             { value: 'diagram', label: 'Interactive Energy Diagram' },
-            { value: 'inventory', label: `Asset Inventory (${assets.length})` },
+            { value: 'inventory', label: `Asset Inventory (${facilityAssets.length})` },
           ]}
         />
       </Card>
@@ -618,7 +669,7 @@ export function AssetsPage({ role, onNotify }) {
       ) : (
         <DataTable
           columns={assetColumns}
-          rows={assets}
+          rows={facilityAssets}
           emptyTitle="No energy assets yet"
           emptyDescription="Add solar panels, batteries, meters, or grid connections to track them here."
         />
@@ -649,7 +700,11 @@ export function AssetsPage({ role, onNotify }) {
             <Select
               label={t('Asset type')}
               value={form.assetType}
-              onChange={(e) => setForm((f) => ({ ...f, assetType: e.target.value }))}
+              onChange={(e) => setForm((f) => ({
+                ...f,
+                assetType: e.target.value,
+                serviceLifeYears: f.serviceLifeYears === '25' && e.target.value === 'BATTERY_STORAGE' ? '10' : f.serviceLifeYears,
+              }))}
               options={ASSET_CATALOG.map((item) => ({ value: item.type, label: t(item.label) }))}
             />
             <Select
@@ -659,7 +714,13 @@ export function AssetsPage({ role, onNotify }) {
               options={STATUS_OPTIONS}
             />
           </div>
-          <div className="facility-form-row">
+          {form.assetType === 'SOLAR_PANELS' ? <>
+            <div className="facility-form-row">
+              <TextInput label={t('Number of panels')} type="number" min="1" step="1" required value={form.solarPanelCount} onChange={(e) => setForm((f) => ({ ...f, solarPanelCount: e.target.value }))} />
+              <Select label={t('Panel rating')} value={form.solarPanelRatingKw} onChange={(e) => setForm((f) => ({ ...f, solarPanelRatingKw: e.target.value }))} options={[{ value: '0.55', label: '0.55 kW (550 W)' }, { value: '0.61', label: '0.61 kW (610 W)' }, { value: '0.73', label: '0.73 kW (730 W)' }]} />
+            </div>
+            <p className="widget-kpi-sub">{t('Configured solar capacity')}: {(Number(form.solarPanelCount || 0) * Number(form.solarPanelRatingKw || 0)).toFixed(2)} kW</p>
+          </> : <div className="facility-form-row">
             <TextInput
               label={t('Capacity (kW)')}
               type="number"
@@ -675,7 +736,7 @@ export function AssetsPage({ role, onNotify }) {
               value={form.currentPowerKw}
               onChange={(e) => setForm((f) => ({ ...f, currentPowerKw: e.target.value }))}
             />
-          </div>
+          </div>}
           {form.assetType === 'BATTERY_STORAGE' && (
             <div className="facility-form-row">
               <TextInput label={t('Battery charge (%)')} type="number" min={0} required max={100} value={form.batteryChargePct} onChange={(e) => setForm((f) => ({ ...f, batteryChargePct: e.target.value }))} />
@@ -683,6 +744,15 @@ export function AssetsPage({ role, onNotify }) {
             </div>
           )}
           {form.assetType === 'BATTERY_STORAGE' && <p className="widget-kpi-sub">{locale === 'ar' ? 'يمكن إضافة البطارية دون ألواح شمسية. تستطيع تغذية الأحمال ما دامت مشحونة؛ ويقدّر النظام شحنها من الطاقة الشمسية فقط حالياً.' : 'A battery can be added without solar. It can serve loads while charged; this estimate only models solar charging, so a battery with no solar keeps its entered charge unless live battery telemetry is connected.'}</p>}
+          <div className="facility-form-row">
+            <TextInput label={t('Commissioned date')} type="date" value={form.commissionedOn} onChange={(e) => setForm((f) => ({ ...f, commissionedOn: e.target.value }))} />
+            <TextInput label={t('Expected service life (years)')} type="number" min="0.1" step="0.1" value={form.serviceLifeYears} onChange={(e) => setForm((f) => ({ ...f, serviceLifeYears: e.target.value }))} />
+          </div>
+          {['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType) && <div className="facility-form-row">
+            <TextInput label={t('Fuel tank capacity (L)')} type="number" min="0" step="1" value={form.fuelCapacityLitres} onChange={(e) => setForm((f) => ({ ...f, fuelCapacityLitres: e.target.value }))} />
+            <TextInput label={t('Fuel remaining (L)')} type="number" min="0" step="1" value={form.fuelLevelLitres} onChange={(e) => setForm((f) => ({ ...f, fuelLevelLitres: e.target.value }))} />
+            <TextInput label={t('Fuel use at full load (L/hour)')} type="number" min="0" step="0.1" value={form.fuelRateLitresPerHour} onChange={(e) => setForm((f) => ({ ...f, fuelRateLitresPerHour: e.target.value }))} />
+          </div>}
           {form.assetType === 'EQUIPMENT_LOAD' && (
             <>
               <div className="facility-form-row">

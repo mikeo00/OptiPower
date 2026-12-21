@@ -52,3 +52,32 @@ export async function apiRequest(path, options = {}, mayRefresh = true) {
   }
   return readResponse(response);
 }
+
+export async function apiDownload(path, fallbackFilename) {
+  let response;
+  try { response = await send(path, {}); }
+  catch { throw new ApiError('Cannot reach the OptiPower service. Check your connection and try again.'); }
+
+  if (response.status === 401) {
+    try {
+      const refresh = await send('/auth/refresh', { method: 'POST' });
+      if (refresh.ok) response = await send(path, {});
+    } catch { /* Preserve original 401 */ }
+  }
+  if (!response.ok) {
+    return readResponse(response);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="([^"]+)"/i);
+  const filename = match?.[1] || fallbackFilename;
+  const url = globalThis.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  globalThis.URL.revokeObjectURL(url);
+  return { filename };
+}

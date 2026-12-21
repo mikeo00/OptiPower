@@ -1,0 +1,5 @@
+ALTER TABLE "EnergyMeasurement"
+  ADD COLUMN "solarUsedKw" DOUBLE PRECISION,
+  ADD COLUMN "batteryDischargeKw" DOUBLE PRECISION,
+  ADD COLUMN "unservedKw" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN "sourceBreakdownComplete" BOOLEAN NOT NULL DEFAULT false;

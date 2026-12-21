@@ -94,7 +94,7 @@ test('direct worker creation by Owner/Manager, Hospital/Hotel zone load calculat
     const facility = facRes.body.data.facility;
     // 50*2 + 4*20 + 40 + 60 = 280 kW
     assert.equal(facility.estimatedBaseLoadKw, 280);
-    assert.equal(facility.metrics.currentConsumptionKw, 280);
+    assert.equal(facility.metrics.currentConsumptionKw, null);
     assert.equal(facility.providerId, providerOrgId);
     assert.equal(facility.providerConnectionStatus, 'PENDING');
 
@@ -103,9 +103,21 @@ test('direct worker creation by Owner/Manager, Hospital/Hotel zone load calculat
     assert.equal(provDashBefore.status, 200);
     assert.equal(provDashBefore.body.data.summary.pendingCount, 1);
     assert.equal(provDashBefore.body.data.summary.connectedCount, 0);
-    assert.equal(provDashBefore.body.data.summary.totalGridLoadKw, 0);
+    assert.equal(provDashBefore.body.data.summary.totalConnectedLoadKw, null);
 
-    // Provider accepts the connection request
+    // Provider cannot approve a contract without enough configured firm assets.
+    const blockedApproval = await provider
+      .patch(`/api/v1/providers/connections/${facility.id}`)
+      .set('X-CSRF-Token', csrfProv)
+      .send({ status: 'APPROVED' });
+    assert.equal(blockedApproval.status, 409);
+    const assetsRes = await provider
+      .patch('/api/v1/providers/supply-assets')
+      .set('X-CSRF-Token', csrfProv)
+      .send({ assets: [{ name: 'Main provider feeder', assetType: 'GRID_CONNECTION', capacityAmps: 1000 }] });
+    assert.equal(assetsRes.status, 200);
+
+    // With capacity configured, the provider can approve the request.
     const approveRes = await provider
       .patch(`/api/v1/providers/connections/${facility.id}`)
       .set('X-CSRF-Token', csrfProv)
@@ -118,7 +130,7 @@ test('direct worker creation by Owner/Manager, Hospital/Hotel zone load calculat
     assert.equal(provDash.status, 200);
     assert.equal(provDash.body.data.summary.pendingCount, 0);
     assert.equal(provDash.body.data.summary.connectedCount, 1);
-    assert.equal(provDash.body.data.summary.totalGridLoadKw, 280);
+    assert.equal(provDash.body.data.summary.totalConnectedLoadKw, null);
 
     // Provider cannot create consumer facilities
     const provCreateFac = await provider
@@ -143,6 +155,7 @@ test('direct worker creation by Owner/Manager, Hospital/Hotel zone load calculat
       .send({
         facilityId: facility.id,
         billingMonth: '2026-12',
+        kwhUsed: 100,
       });
     assert.equal(invRes.status, 201);
     const invoiceId = invRes.body.data.invoice.id;
@@ -165,6 +178,7 @@ test('direct worker creation by Owner/Manager, Hospital/Hotel zone load calculat
       .send({
         facilityId: facility.id,
         billingMonth: '2026-12',
+        kwhUsed: 100,
       });
     assert.equal(dupInvRes.status, 409);
 

@@ -288,6 +288,7 @@ enum AssetType {
   SOLAR_PANELS
   BATTERY_STORAGE
   DIESEL_GENERATOR
+  NATURAL_GAS_GENERATOR
   ENERGY_METER
   SMART_SENSOR
   MAIN_DISTRIBUTION
@@ -354,7 +355,11 @@ model EnergyMeasurement {
   voltageV       Float?
   currentA       Float?
   renewableKw    Float          @default(0)
+  solarUsedKw    Float?
   generatorKw    Float          @default(0)
+  batteryDischargeKw Float?
+  unservedKw     Float          @default(0)
+  sourceBreakdownComplete Boolean @default(false)
   batterySocPct  Float?
   gridImportKw   Float          @default(0)
   gridExportKw   Float          @default(0)
@@ -446,6 +451,9 @@ enum RecommendationStatus {
   PENDING
   APPROVED
   REJECTED
+  COMPLETED
+  AWAITING_REVIEW
+  NEEDS_WORK
 }
 
 model OptimizationRun {
@@ -492,6 +500,7 @@ model OptimizationRecommendation {
   status              RecommendationStatus @default(PENDING)
   reviewedById        String?
   reviewedAt          DateTime?
+    workSummary         String?
   reviewNote          String?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
@@ -505,6 +514,7 @@ model OptimizationRecommendation {
 enum AlertCategory {
   HIGH_CONSUMPTION
   UNUSUAL_DEMAND
+  POWER_OUTAGE
   EQUIPMENT_FAILURE
   BATTERY_LOW_CHARGE
   GENERATOR_PROBLEM

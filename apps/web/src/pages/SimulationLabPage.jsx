@@ -107,10 +107,12 @@ export function SimulationLabPage({ role }) {
         batterySocPct = measurement.batterySocPct;
         setRows((current) => [...current, {
           label: new Date(measurement.recordedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-          demandKw: Number(measurement.powerDemandKw),
+          demandKw: Number(result.requestedDemandKw ?? measurement.powerDemandKw),
+          servedKw: Math.max(0, Number(measurement.powerDemandKw) - Number(result.unservedKw || 0)),
           solarKw: Number(measurement.renewableKw),
           generatorKw: Number(measurement.generatorKw),
           gridKw: Number(measurement.gridImportKw),
+          unservedKw: Number(result.unservedKw || 0),
           batterySocPct: measurement.batterySocPct,
         }]);
         setProgress({ done: index + 1, total });
@@ -149,7 +151,7 @@ export function SimulationLabPage({ role }) {
   }
 
   const latest = rows.at(-1);
-  const generators = assets.filter((asset) => asset.assetType === 'DIESEL_GENERATOR');
+  const generators = assets.filter((asset) => ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType));
   const solar = assets.filter((asset) => asset.assetType === 'SOLAR_PANELS');
   const inputStyle = { width: '100%', accentColor: '#087f5b' };
 
@@ -200,14 +202,16 @@ export function SimulationLabPage({ role }) {
               <label><input type="checkbox" checked={hvacEnabled} onChange={(event) => setHvacEnabled(event.target.checked)} /> HVAC on</label>
               <label><input type="checkbox" checked={generatorEnabled} onChange={(event) => setGeneratorEnabled(event.target.checked)} /> Generator available</label>
             </div>
-            <p className="widget-kpi-sub">The run uses installed solar, diesel generator, and battery ratings from this facility's inventory. Lighting and HVAC are extra simulated loads. Raise sun strength to test solar surplus and battery charging.</p>
+            <p className="widget-kpi-sub">The run uses installed solar, diesel or gas generator, battery, and grid connection assets. Grid import stays at zero unless a grid connection is configured; any demand left without a source is shown as unserved. Lighting and HVAC are extra simulated loads.</p>
           </Card>
         </div>
         <div className="widget-slot widget-slot-lg">
           <Card className="widget-card">
             <h2 className="widget-card-title">Simulated power balance</h2>
-            {rows.length ? <div className="widget-chart-box widget-chart-box-lg"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={rows}><CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0"/><XAxis dataKey="label" minTickGap={36}/><YAxis yAxisId="power" label={{ value: 'Power (kW)', angle: -90, position: 'insideLeft' }}/><YAxis yAxisId="soc" orientation="right" domain={[0, 100]} label={{ value: 'Battery charge (%)', angle: 90, position: 'insideRight' }}/><Tooltip/><Legend/><Line yAxisId="power" type="monotone" dataKey="demandKw" name="Facility demand" stroke="#111827" dot={false}/><Line yAxisId="power" type="monotone" dataKey="solarKw" name="Solar output" stroke="#10b981" dot={false}/><Line yAxisId="power" type="monotone" dataKey="generatorKw" name="Generator" stroke="#f59e0b" dot={false}/><Line yAxisId="power" type="monotone" dataKey="gridKw" name="Grid import" stroke="#64748b" dot={false}/><Line yAxisId="soc" type="monotone" dataKey="batterySocPct" name="Battery charge" stroke="#0ea5e9" dot={false}/></ComposedChart></ResponsiveContainer></div> : <p className="widget-kpi-sub">Run the model to create a time series. No real equipment readings are changed.</p>}
-            {latest && <div className="facility-form-row"><strong>Last interval: demand {latest.demandKw} kW</strong><span>Solar {latest.solarKw} kW</span><span>Generator {latest.generatorKw} kW</span><span>Grid import {latest.gridKw} kW</span><span>Battery {latest.batterySocPct == null ? 'not modeled' : `${latest.batterySocPct}%`}</span></div>}
+            {rows.length ? <div className="widget-chart-box widget-chart-box-lg"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={rows}><CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0"/><XAxis dataKey="label" minTickGap={36}/><YAxis yAxisId="power" label={{ value: 'Power (kW)', angle: -90, position: 'insideLeft' }}/><YAxis yAxisId="soc" orientation="right" domain={[0, 100]} label={{ value: 'Battery charge (%)', angle: 90, position: 'insideRight' }}/><Tooltip/><Legend/><Line yAxisId="power" type="monotone" dataKey="demandKw" name="Facility demand" stroke="#111827" dot={false}/><Line yAxisId="power" type="monotone" dataKey="servedKw" name="Supply delivered" stroke="#0f766e" dot={false}/><Line yAxisId="power" type="monotone" dataKey="solarKw" name="Solar output" stroke="#10b981" dot={false}/><Line yAxisId="power" type="monotone" dataKey="generatorKw" name="Generator" stroke="#f59e0b" dot={false}/><Line yAxisId="power" type="monotone" dataKey="gridKw" name="Grid import (configured only)" stroke="#64748b" dot={false}/><Line yAxisId="power" type="monotone" dataKey="unservedKw" name="Unserved demand" stroke="#dc2626" dot={false}/><Line yAxisId="soc" type="monotone" dataKey="batterySocPct" name="Battery charge" stroke="#0ea5e9" dot={false}/></ComposedChart></ResponsiveContainer></div> : <p className="widget-kpi-sub">Run the model to create a time series. No real equipment readings are changed.</p>}
+            {latest && <div className="facility-form-row"><strong>Last interval: demand {latest.demandKw} kW</strong><span>Supply delivered {latest.servedKw} kW</span><span>Solar {latest.solarKw} kW</span><span>Generator {latest.generatorKw} kW</span><span>Grid import {latest.gridKw} kW</span><span>Unserved {latest.unservedKw} kW</span><span>Battery {latest.batterySocPct == null ? 'not modeled' : `${latest.batterySocPct}%`}</span></div>}
+            {latest && <Badge tone={latest.unservedKw > 0.5 ? 'danger' : 'green'}>{latest.unservedKw > 0.5 ? 'MODELED OUTAGE · demand exceeds available supply' : 'MODELED SUPPLY COVERS DEMAND'}</Badge>}
+            <p className="widget-kpi-sub">A modeled outage creates a critical notification for this facility. The simulation does not switch off or control real equipment.</p>
             {role === 'owner' || role === 'manager' ? <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}><Button variant="primary" disabled={running || optimizing || rows.length < 12} onClick={runSandboxOptimization}>{optimizing ? 'Queueing sandbox optimizer…' : 'Test optimizer with these simulated intervals'}</Button><span className="widget-kpi-sub">Requires 12+ generated intervals. Opens an explicitly labeled sandbox result in Optimization.</span></div> : <p className="widget-kpi-sub">Organization owners and managers can run an optimizer check using at least 12 simulated intervals.</p>}
           </Card>
         </div>

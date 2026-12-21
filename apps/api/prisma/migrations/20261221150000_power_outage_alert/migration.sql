@@ -1,0 +1,1 @@
+ALTER TYPE "AlertCategory" ADD VALUE 'POWER_OUTAGE';

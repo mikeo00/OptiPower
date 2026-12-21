@@ -86,7 +86,14 @@ export function ProviderPage({ role, onNotify }) {
       const res = await apiRequest('/providers/dashboard');
       setData(res);
       setServiceCities(res.provider?.serviceCities ?? []);
-      setProviderAssets(Array.isArray(res.provider?.supplyAssets) ? res.provider.supplyAssets.map((asset, index) => ({ ...asset, formKey: `provider-source-${index}` })) : []);
+      setProviderAssets(Array.isArray(res.provider?.supplyAssets) ? res.provider.supplyAssets.map((asset, index) => ({
+        ...asset,
+        ...(asset.assetType === 'SOLAR_PANELS' ? {
+          panelRatingKw: asset.panelRatingKw ?? 0.55,
+          panelCount: asset.panelCount ?? Math.max(1, Math.round(Number(asset.capacityKw || 0) / Number(asset.panelRatingKw || 0.55))),
+        } : {}),
+        formKey: `provider-source-${index}`,
+      })) : []);
       const estimateResults = await Promise.allSettled((res.connectedFacilities ?? []).map(async (facility) => ({
         facilityId: facility.id,
         estimate: (await apiRequest(`/weather/facilities/${facility.id}/estimate`)).estimate,
@@ -138,7 +145,11 @@ export function ProviderPage({ role, onNotify }) {
     setSaving(true);
     setError('');
     try {
-      await apiRequest('/providers/supply-assets', { method: 'PATCH', body: { assets: providerAssets } });
+      const assets = providerAssets.map(({ formKey: _formKey, ...asset }) => ({
+        ...asset,
+        serviceLifeYears: Number(asset.serviceLifeYears ?? (asset.assetType === 'BATTERY_STORAGE' ? 10 : asset.assetType === 'GRID_CONNECTION' ? 30 : 25)),
+      }));
+      await apiRequest('/providers/supply-assets', { method: 'PATCH', body: { assets } });
       onNotify?.('Provider supply assets updated.');
       await loadProvider();
     } catch (cause) {
@@ -317,8 +328,8 @@ export function ProviderPage({ role, onNotify }) {
               <h2 style={{ margin: '6px 0 0', fontSize: 24 }}>{data?.summary?.connectedCount ?? 0}</h2>
             </Card>
             <Card style={{ padding: 16 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Latest recorded grid load</span>
-              <h2 style={{ margin: '6px 0 0', fontSize: 24 }}>{data?.summary?.totalGridLoadKw == null ? '—' : `${data.summary.totalGridLoadKw} kW`}</h2>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Latest recorded connected facility load</span>
+              <h2 style={{ margin: '6px 0 0', fontSize: 24 }}>{data?.summary?.totalConnectedLoadKw == null ? '—' : `${data.summary.totalConnectedLoadKw} kW`}</h2>
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Billed / Paid</span>
@@ -329,10 +340,10 @@ export function ProviderPage({ role, onNotify }) {
           </div>
 
           <Card style={{ padding: 16, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
-            <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Declared supply capacity</span><strong style={{ display: 'block', marginTop: 5 }}>{Number(data?.summary?.totalProviderCapacityKw ?? 0).toFixed(1)} kW</strong></div>
-            <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Committed to approved facilities</span><strong style={{ display: 'block', marginTop: 5 }}>{Number(data?.summary?.committedCapacityKw ?? 0).toFixed(1)} kW</strong></div>
+            <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Declared firm 24/7 capacity</span><strong style={{ display: 'block', marginTop: 5 }}>{Number(data?.summary?.firmProviderCapacityKw ?? 0).toFixed(1)} kW</strong></div>
+            <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Committed plan capacity</span><strong style={{ display: 'block', marginTop: 5 }}>{Number(data?.summary?.committedCapacityKw ?? 0).toFixed(1)} kW</strong></div>
             <div><span style={{ fontSize: 12, color: 'var(--muted)' }}>Available for new requests</span><strong style={{ display: 'block', marginTop: 5, color: Number(data?.summary?.availableCapacityKw ?? 0) > 0 ? '#2f713b' : '#b42318' }}>{Number(data?.summary?.availableCapacityKw ?? 0).toFixed(1)} kW</strong></div>
-            <small style={{ color: 'var(--muted)', alignSelf: 'center' }}>A request is accepted only if its estimated demand fits both its plan and uncommitted provider supply.</small>
+            <small style={{ color: 'var(--muted)', alignSelf: 'center' }}>Each approved facility reserves its full plan limit. Only available generators and grid count as firm 24/7 capacity; solar and batteries supplement supply but cannot guarantee it overnight.</small>
           </Card>
 
           <Card style={{ padding: 18 }}>
@@ -346,7 +357,8 @@ export function ProviderPage({ role, onNotify }) {
                   const estimate = weatherEstimates[f.id];
                   if (!estimate?.available || estimate.current?.demandKw == null) return 'Unavailable: set city and facility load details';
                   const estimated24hKwh = estimate.hourly.reduce((total, point) => total + Number(point.demandKw || 0), 0);
-                  return <span>{estimate.current.scheduleOpen === false ? 'Closed now (outside facility hours)' : `${estimate.current.demandKw.toFixed(1)} kW now`}<br /><small style={{ color: 'var(--muted)' }}>~{estimated24hKwh.toFixed(1)} kWh next 24h · model estimate</small></span>;
+                  const localSolar = Math.max(0, Number(estimate.current.solarGenerationKw ?? 0) - Number(estimate.current.providerSolarKw ?? 0));
+                  return <span>{estimate.current.scheduleOpen === false ? t('Closed now (outside facility hours)') : `${estimate.current.demandKw.toFixed(1)} kW facility demand now`}<br /><small style={{ color: 'var(--muted)' }}>~{estimated24hKwh.toFixed(1)} kWh next 24h · model estimate</small><br /><small style={{ color: 'var(--muted)' }}>Facility solar {localSolar.toFixed(1)} kW · generator {Number(estimate.current.generatorKw ?? 0).toFixed(1)} kW<br />Provider solar {Number(estimate.current.providerSolarKw ?? 0).toFixed(1)} kW · battery {Number(estimate.current.providerBatteryKw ?? 0).toFixed(1)} kW · generator {Number(estimate.current.providerGeneratorKw ?? 0).toFixed(1)} kW · grid {Number(estimate.current.providerGridImportKw ?? 0).toFixed(1)} kW</small></span>;
                 } },
                 { key: 'tools', label: t('View'), render: (f) => <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}><a className="button button-secondary button-sm" href={`/monitoring?facilityId=${encodeURIComponent(f.id)}`}>{t('Monitoring')}</a><a className="button button-secondary button-sm" href={`/forecasting?facilityId=${encodeURIComponent(f.id)}`}>{t('Forecast')}</a><a className="button button-secondary button-sm" href={`/optimization?facilityId=${encodeURIComponent(f.id)}`}>{t('Optimize')}</a></div> },
               ]}
@@ -371,12 +383,21 @@ export function ProviderPage({ role, onNotify }) {
                   {
                     key: 'decision',
                     label: '',
-                    render: (c) => canManage ? (
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <Button size="sm" variant="primary" onClick={() => reviewConnection(c.id, 'APPROVED')}>Accept</Button>
-                        <Button size="sm" variant="plain" onClick={() => reviewConnection(c.id, 'REJECTED')}>Reject</Button>
-                      </div>
-                    ) : null,
+                    render: (c) => {
+                      if (!canManage) return null;
+                      const requestedKw = Number(c.estimatedRequestKw || c.planCapacityKw || 0);
+                      const remainingKw = Number(data?.summary?.availableCapacityKw || 0);
+                      const planKw = Number(c.planCapacityKw || 0);
+                      const reservationKw = planKw > 0 ? planKw : requestedKw;
+                      const providerCanServe = requestedKw <= planKw + 0.01 && reservationKw <= remainingKw + 0.01;
+                      return <div style={{ display: 'grid', gap: 5, justifyItems: 'end' }}>
+                        {!providerCanServe && <small style={{ color: '#b42318', maxWidth: 220, textAlign: 'right' }}>The plan reserves {reservationKw.toFixed(1)} kW; only {remainingKw.toFixed(1)} kW firm provider capacity is free. Add supply capacity, choose a smaller plan, or reject.</small>}
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <Button size="sm" variant="primary" disabled={!providerCanServe} onClick={() => reviewConnection(c.id, 'APPROVED')}>Accept</Button>
+                          <Button size="sm" variant="plain" onClick={() => reviewConnection(c.id, 'REJECTED')}>Reject</Button>
+                        </div>
+                      </div>;
+                    },
                   },
                 ]}
                 rows={data.pendingRequests}
@@ -401,18 +422,36 @@ export function ProviderPage({ role, onNotify }) {
           <Card style={{ padding: 18 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <div><h3 style={{ margin: '0 0 4px' }}>{t('Provider supply assets')}</h3><p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>{locale === 'ar' ? 'أدرج المصادر التي يستطيع مزوّدك تشغيلها فعلياً. يتغير إنتاج الطاقة الشمسية مع الطقس.' : 'List sources your company can actually dispatch. Solar output follows facility weather; generators are only counted if listed here.'}</p></div>
-              <Button onClick={() => setProviderAssets((current) => [...current, { formKey: `provider-source-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${current.length}`}`, name: `${locale === 'ar' ? 'مصدر' : 'Source'} ${current.length + 1}`, assetType: 'DIESEL_GENERATOR', capacityAmps: 100, phase: 'THREE_PHASE', voltageV: 400 }])}>{t('Add source')}</Button>
+              <Button onClick={() => setProviderAssets((current) => [...current, { formKey: `provider-source-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${current.length}`}`, name: `${locale === 'ar' ? 'مصدر' : 'Source'} ${current.length + 1}`, assetType: 'DIESEL_GENERATOR', status: 'ONLINE', capacityAmps: 100, phase: 'THREE_PHASE', voltageV: 400 }])}>{t('Add source')}</Button>
             </div>
             <form onSubmit={saveProviderAssets} style={{ display: 'grid', gap: 10, marginTop: 12 }}>
               {providerAssets.map((asset, index) => <div key={asset.formKey ?? `provider-source-${index}`} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, alignItems: 'end' }}>
                 <TextInput label={t('Name')} value={asset.name ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, name: e.target.value } : item))} />
                 <Select label={t('Source type')} value={asset.assetType} options={PROVIDER_SOURCE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, assetType: e.target.value } : item))} />
-                <TextInput label={t('Capacity (A)')} type="number" min="0.1" step="0.1" value={asset.capacityAmps ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, capacityAmps: Number(e.target.value) } : item))} />
-                <Select label={t('Phase')} value={asset.phase ?? 'THREE_PHASE'} options={[{ value: 'SINGLE_PHASE', label: t('Single phase') }, { value: 'THREE_PHASE', label: t('Three phase') }]} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, phase: e.target.value } : item))} />
-                <TextInput label={t('Voltage (V)')} type="number" min="1" value={asset.voltageV ?? 400} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, voltageV: Number(e.target.value) } : item))} />
+                <Select label={t('Status')} value={asset.status ?? 'ONLINE'} options={['ONLINE', 'OFFLINE', 'WARNING', 'FAULT', 'STANDBY'].map((status) => ({ value: status, label: t(status) }))} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, status: e.target.value } : item))} />
+                {asset.assetType === 'SOLAR_PANELS' ? <>
+                  <TextInput label={t('Number of panels')} type="number" min="1" step="1" value={asset.panelCount ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, panelCount: Number(e.target.value) } : item))} />
+                  <Select label={t('Panel rating')} value={String(asset.panelRatingKw ?? 0.55)} options={[{ value: '0.55', label: '0.55 kW (550 W)' }, { value: '0.61', label: '0.61 kW (610 W)' }, { value: '0.73', label: '0.73 kW (730 W)' }]} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, panelRatingKw: Number(e.target.value) } : item))} />
+                  <span className="widget-kpi-sub">{t('Configured solar capacity')}: {(Number(asset.panelCount || 0) * Number(asset.panelRatingKw || 0)).toFixed(2)} kW</span>
+                </> : <>
+                  <TextInput label={t('Capacity (A)')} type="number" min="0.1" step="0.1" value={asset.capacityAmps ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, capacityAmps: Number(e.target.value) } : item))} />
+                  <Select label={t('Phase')} value={asset.phase ?? 'THREE_PHASE'} options={[{ value: 'SINGLE_PHASE', label: t('Single phase') }, { value: 'THREE_PHASE', label: t('Three phase') }]} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, phase: e.target.value } : item))} />
+                  <TextInput label={t('Voltage (V)')} type="number" min="1" value={asset.voltageV ?? 400} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, voltageV: Number(e.target.value) } : item))} />
+                </>}
+                {asset.assetType === 'BATTERY_STORAGE' && <>
+                  <TextInput label={t('Energy capacity (kWh)')} type="number" min="0.1" step="0.1" value={asset.energyCapacityKwh ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, energyCapacityKwh: Number(e.target.value) } : item))} />
+                  <TextInput label={t('Current charge (%)')} type="number" min="0" max="100" step="1" value={asset.batteryChargePct ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, batteryChargePct: Number(e.target.value) } : item))} />
+                </>}
+                <TextInput label={t('Commissioned date')} type="date" value={asset.commissionedOn ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, commissionedOn: e.target.value } : item))} />
+                <TextInput label={t('Expected service life (years)')} type="number" min="0.1" step="0.1" value={asset.serviceLifeYears ?? (asset.assetType === 'BATTERY_STORAGE' ? 10 : asset.assetType === 'GRID_CONNECTION' ? 30 : 25)} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, serviceLifeYears: Number(e.target.value) } : item))} />
+                {['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) && <>
+                  <TextInput label={t('Fuel tank capacity (L)')} type="number" min="0.1" step="1" value={asset.fuelCapacityLitres ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, fuelCapacityLitres: Number(e.target.value) } : item))} />
+                  <TextInput label={t('Fuel remaining (L)')} type="number" min="0" step="1" value={asset.fuelLevelLitres ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, fuelLevelLitres: Number(e.target.value) } : item))} />
+                  <TextInput label={t('Fuel use at full load (L/hour)')} type="number" min="0.1" step="0.1" value={asset.fuelRateLitresPerHour ?? ''} onChange={(e) => setProviderAssets((current) => current.map((item, i) => i === index ? { ...item, fuelRateLitresPerHour: Number(e.target.value) } : item))} />
+                </>}
                 <Button variant="plain" onClick={() => setProviderAssets((current) => current.filter((_, i) => i !== index))}>{t('Remove')}</Button>
               </div>)}
-              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>{locale === 'ar' ? 'يمكن إضافة البطاريات دون ألواح شمسية. لا توجد بيانات شحن مباشرة، لذلك يُقدّر التزويد من السعة المعلنة.' : 'Batteries can be listed without solar. Their charge and duration are not connected to a live battery system, so battery supply is estimated from its declared capacity.'}</p>
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>{t('Enter provider battery energy capacity and current charge so the scenario can model its available energy. Shared battery dispatch across multiple facilities is still not allocated by this estimate.')}</p>
               <div><Button variant="primary" type="submit" disabled={saving}>{saving ? (locale === 'ar' ? 'جارٍ الحفظ…' : 'Saving…') : t('Save supply assets')}</Button></div>
             </form>
           </Card>

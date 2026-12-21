@@ -36,14 +36,18 @@ test('UI components render accessible markup', async () => {
       jsx: 'automatic',
       outfile,
     });
-    const { Badge, Button, Card, EmptyState } = await import(pathToFileURL(outfile).href);
+    const { Badge, Button, Card, EmptyState, LocaleProvider } = await import(pathToFileURL(outfile).href);
     const html = renderToStaticMarkup(
       React.createElement(
-        Card,
+        LocaleProvider,
         null,
-        React.createElement(Badge, { tone: 'success', dot: true }, 'ONLINE'),
-        React.createElement(Button, { variant: 'primary' }, 'Run Forecast'),
-        React.createElement(EmptyState, { title: 'No alerts', description: 'All systems nominal' })
+        React.createElement(
+          Card,
+          null,
+          React.createElement(Badge, { tone: 'success', dot: true }, 'ONLINE'),
+          React.createElement(Button, { variant: 'primary' }, 'Run Forecast'),
+          React.createElement(EmptyState, { title: 'No alerts', description: 'All systems nominal' })
+        )
       )
     );
     assert.match(html, /ONLINE/);

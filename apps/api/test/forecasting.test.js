@@ -75,7 +75,7 @@ test('forecasting jobs execute asynchronously, distinguish simulated vs model or
     const facilityId = facRes.body.data.facility.id;
     orgAId = facRes.body.data.facility.organizationId;
 
-    // 1. With zero measurements, requesting BASELINE should transparently fall back to SIMULATED
+    // 1. Forecasts refuse to invent a consumption history when no measurements exist.
     const simJobRes = await owner
       .post('/api/v1/forecasting/run')
       .set('X-CSRF-Token', csrfA)
@@ -87,10 +87,8 @@ test('forecasting jobs execute asynchronously, distinguish simulated vs model or
       });
     assert.equal(simJobRes.status, 202);
     const simRun = await waitForForecastCompletion(owner, simJobRes.body.data.run.id);
-    assert.equal(simRun.status, 'COMPLETED');
-    assert.equal(simRun.origin, 'SIMULATED');
-    assert.equal(simRun.points.length, 12);
-    assert.equal(simRun.assumptions.fallbackApplied, true);
+    assert.equal(simRun.status, 'FAILED');
+    assert.match(simRun.errorMessage, /Insufficient measured history/);
 
     // 2. Seed 8 hourly measurements so MODEL forecast & backtest error metrics run on real history
     const now = Date.now();

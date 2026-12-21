@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
+import logo from '../assets/logo.png';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { Badge, Button, Card, IconButton, Select, TextInput } from '../components/ui/index.jsx';
@@ -39,69 +40,43 @@ const FEATURES = [
 
 const SPECIALTIES = [
   {
-    key: 'factories',
-    label: 'Factories',
-    headline: 'Track load patterns across production shifts',
-    summary: 'Record facility demand and compare tariff-based dispatch scenarios using submitted meter readings.',
+    key: 'provider',
+    label: 'Provider supply',
+    headline: 'A facility connected to an electricity provider',
+    summary: 'The provider owns and manages the shared supply assets. The facility can review its service and usage without managing the provider’s equipment.',
     bullets: [
-      'Flag unusual submitted demand readings',
-      'Review advisory battery dispatch scenarios',
-      'Compare recorded consumption across facilities',
+      'The provider manages shared generators, solar, batteries, and grid access',
+      'The facility sees provider service and facility usage',
+      'Provider staff review supply planning and recommendations',
     ],
-    metricLabel: 'Meter connection',
-    metricValue: 'Not configured',
+    panelTitle: 'Who manages the equipment?',
+    panelCopy: 'Provider staff maintain and monitor shared supply assets. Facility staff can focus on their own building and usage.',
   },
   {
-    key: 'hotels',
-    label: 'Hotels',
-    headline: 'Review building consumption and tariffs',
-    summary: 'Keep facility details, tariffs, and submitted consumption readings in one workspace.',
+    key: 'generator',
+    label: 'Generator',
+    headline: 'A facility with its own generator',
+    summary: 'Add the generator to the facility inventory so the model can use its capacity and status when showing how the building is supplied.',
     bullets: [
-      'Run forecasts when sufficient historical readings exist',
-      'Compare tariff and battery dispatch scenarios',
-      'Export reports based on recorded readings',
+      'The generator can cover demand when it is available',
+      'A grid appears only when a grid connection is configured',
+      'Demand without an available source is shown as unserved',
     ],
-    metricLabel: 'Forecasts',
-    metricValue: 'History required',
+    panelTitle: 'What does the model do?',
+    panelCopy: 'It compares building demand with the sources listed for that facility. It does not start or control the real generator.',
   },
   {
-    key: 'hospitals',
-    label: 'Hospitals',
-    headline: 'Critical power resilience & backup readiness',
-    summary: 'Maintain asset inventory and review submitted battery and generator readings.',
+    key: 'solar',
+    label: 'Solar + battery',
+    headline: 'A facility with solar and battery storage',
+    summary: 'Solar output follows daylight and weather conditions. A configured battery can store extra solar power and support the building later.',
     bullets: [
-      'Flag low state-of-charge readings',
-      'Review advisory generator dispatch scenarios',
-      'Use organization roles and audit history',
+      'Solar output changes between day and night',
+      'Battery charge rises and falls with modeled use',
+      'Configured generator or grid sources can cover remaining demand',
     ],
-    metricLabel: 'Equipment control',
-    metricValue: 'Not enabled',
-  },
-  {
-    key: 'commercial',
-    label: 'Commercial Buildings',
-    headline: 'Review energy use across facilities',
-    summary: 'Organize facilities and compare their recorded readings in a multi-tenant workspace.',
-    bullets: [
-      'Drag-and-drop widget layouts saved per user',
-      'Facility-by-facility consumption comparisons',
-      'Schedule recurring report generation',
-    ],
-    metricLabel: 'Efficiency score',
-    metricValue: 'Not calculated',
-  },
-  {
-    key: 'industrial',
-    label: 'Industrial Facilities',
-    headline: 'Organize multi-site energy records',
-    summary: 'Manage facility inventory, review readings, and export estimated energy and carbon reports.',
-    bullets: [
-      'Manual reading entry; device integrations are not configured',
-      'Estimated emissions use configured factors',
-      'Organization-scoped support and audit history',
-    ],
-    metricLabel: 'Integrations',
-    metricValue: 'Not configured',
+    panelTitle: 'What changes over time?',
+    panelCopy: 'The model follows the time of day and weather, then uses the installed sources and battery state to estimate the power balance.',
   },
 ];
 
@@ -114,14 +89,14 @@ function PublicLayout({ children }) {
       <header className="pub-nav-wrap">
         <div className="pub-nav">
           <Link className="brand" to="/home" onClick={() => setMobileOpen(false)}>
-            <span className="brand-mark"><Icon name="bolt" size={18} strokeWidth={2.1} /></span>
+            <img className="brand-image" src={logo} alt="" />
             <span>OptiPower</span>
           </Link>
 
           <nav className="pub-nav-links" aria-label="Primary navigation">
             <NavLink to="/home" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>Home</NavLink>
             <a href="/home#features" className="pub-nav-link">Features</a>
-            <a href="/home#specialties" className="pub-nav-link">Specialties</a>
+            <a href="/home#power-setups" className="pub-nav-link">Power setups</a>
             <NavLink to="/about" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>About</NavLink>
             <NavLink to="/privacy" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>Privacy</NavLink>
             <NavLink to="/contact" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>Contact</NavLink>
@@ -151,7 +126,7 @@ function PublicLayout({ children }) {
           <div className="pub-mobile-menu">
             <Link className="pub-nav-link" to="/home" onClick={() => setMobileOpen(false)}>Home</Link>
             <a className="pub-nav-link" href="/home#features" onClick={() => setMobileOpen(false)}>Features</a>
-            <a className="pub-nav-link" href="/home#specialties" onClick={() => setMobileOpen(false)}>Specialties</a>
+            <a className="pub-nav-link" href="/home#power-setups" onClick={() => setMobileOpen(false)}>Power setups</a>
             <Link className="pub-nav-link" to="/about" onClick={() => setMobileOpen(false)}>About</Link>
             <Link className="pub-nav-link" to="/privacy" onClick={() => setMobileOpen(false)}>Privacy Policy</Link>
             <Link className="pub-nav-link" to="/contact" onClick={() => setMobileOpen(false)}>Contact</Link>
@@ -176,7 +151,7 @@ function PublicLayout({ children }) {
           <div className="pub-footer-grid">
             <div>
               <Link className="brand" to="/home" style={{ color: '#fff', padding: 0, marginBottom: 10 }}>
-                <span className="brand-mark"><Icon name="bolt" size={18} strokeWidth={2.1} /></span>
+                <img className="brand-image" src={logo} alt="" />
                 <span>OptiPower</span>
               </Link>
               <p style={{ fontSize: 12, lineHeight: 1.65, maxWidth: 290, margin: 0 }}>
@@ -187,7 +162,7 @@ function PublicLayout({ children }) {
               <h4>Platform</h4>
               <ul>
                 <li><a href="/home#features">Features</a></li>
-                <li><a href="/home#specialties">Industry Specialties</a></li>
+                <li><a href="/home#power-setups">Power setups</a></li>
                 <li><Link to="/register">Create Workspace</Link></li>
                 <li><a href="/api/v1/docs" target="_blank" rel="noreferrer">API Docs (Swagger)</a></li>
               </ul>
@@ -221,12 +196,30 @@ function PublicLayout({ children }) {
 
 export function PublicHomePage() {
   const { session } = useAuth();
+  const homeRef = useRef(null);
   const [activeSpecialty, setActiveSpecialty] = useState('factories');
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
     const id = globalThis.setInterval(() => setTick((t) => (t + 1) % 100), 2200);
     return () => globalThis.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const root = homeRef.current;
+    if (!root || !('IntersectionObserver' in globalThis)) return undefined;
+    const sections = [...root.querySelectorAll('[data-home-reveal]')];
+    root.classList.add('pub-motion-ready');
+    const observer = new globalThis.IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('pub-is-visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -35px 0px' });
+    sections.forEach((section) => observer.observe(section));
+    return () => observer.disconnect();
   }, []);
 
   const solarKw = 68 + (tick % 7) * 2;
@@ -237,7 +230,8 @@ export function PublicHomePage() {
 
   return (
     <PublicLayout>
-      <section className="pub-hero">
+      <div className="pub-home" ref={homeRef}>
+      <section className="pub-hero pub-reveal" data-home-reveal>
         <div className="pub-hero-grid-bg" aria-hidden="true" />
         <div className="pub-orb pub-orb-1" aria-hidden="true" />
         <div className="pub-orb pub-orb-2" aria-hidden="true" />
@@ -302,7 +296,7 @@ export function PublicHomePage() {
         </div>
       </section>
 
-      <section className="pub-stats-band">
+      <section className="pub-stats-band pub-reveal" data-home-reveal>
         <div className="pub-container pub-stats-grid">
           <div><div className="pub-stat-val">5 Roles</div><div className="pub-stat-lbl">Backend-enforced RBAC</div></div>
           <div><div className="pub-stat-val">24h / 14d</div><div className="pub-stat-lbl">Async load forecasting</div></div>
@@ -311,7 +305,7 @@ export function PublicHomePage() {
         </div>
       </section>
 
-      <section id="features" className="pub-section">
+      <section id="features" className="pub-section pub-reveal" data-home-reveal>
         <div className="pub-container">
           <div className="pub-section-head">
             <Badge tone="green">CORE CAPABILITIES</Badge>
@@ -330,15 +324,15 @@ export function PublicHomePage() {
         </div>
       </section>
 
-      <section id="specialties" className="pub-section pub-section-alt">
+      <section id="power-setups" className="pub-section pub-section-alt pub-reveal" data-home-reveal>
         <div className="pub-container">
           <div className="pub-section-head">
-            <Badge tone="green">INDUSTRY SPECIALTIES</Badge>
-            <h2>Tailored for high-impact commercial and industrial sites</h2>
-            <p>Select a sector below to see how OptiPower adapts to your operational constraints and tariff structure.</p>
+            <Badge tone="green">COMMON POWER SETUPS</Badge>
+            <h2>See how different power sources fit together</h2>
+            <p>Choose a setup to understand who manages the equipment and how the model treats each source.</p>
           </div>
 
-          <div className="pub-specialty-tabs" role="tablist" aria-label="Industry specialties">
+          <div className="pub-specialty-tabs" role="tablist" aria-label="Common power setups">
             {SPECIALTIES.map((item) => (
               <button
                 key={item.key}
@@ -365,20 +359,18 @@ export function PublicHomePage() {
               </ul>
             </div>
             <Card style={{ padding: 24, display: 'grid', gap: 12, background: '#fff' }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>{specialty.metricLabel}</span>
-              <div style={{ font: '800 34px var(--heading)', color: '#24513a' }}>{specialty.metricValue}</div>
-              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
-                Backed by explicit tariff assumptions, facility asset capacities, and human-approved optimization schedules.
-              </p>
-              <Link to="/register" className="button button-primary" style={{ justifySelf: 'start' }}>
-                Configure for {specialty.label} <Icon name="arrow" size={15} />
+              <Badge tone="muted">HOW IT WORKS</Badge>
+              <h3 style={{ margin: 0, font: '700 18px/1.35 var(--heading)', color: '#24513a' }}>{specialty.panelTitle}</h3>
+              <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)', lineHeight: 1.65 }}>{specialty.panelCopy}</p>
+              <Link to="/register" className="button button-primary" style={{ justifySelf: 'start', marginTop: 6 }}>
+                Set up a workspace <Icon name="arrow" size={15} />
               </Link>
             </Card>
           </div>
         </div>
       </section>
 
-      <section className="pub-section">
+      <section className="pub-section pub-reveal" data-home-reveal>
         <div className="pub-container">
           <div className="pub-cta-banner">
             <div>
@@ -392,6 +384,7 @@ export function PublicHomePage() {
           </div>
         </div>
       </section>
+      </div>
     </PublicLayout>
   );
 }
