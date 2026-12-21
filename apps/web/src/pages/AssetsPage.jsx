@@ -35,16 +35,22 @@ import {
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
+import { useLocale } from '../lib/LocaleContext.jsx';
 
 const ASSET_CATALOG = [
-  { type: 'GRID_CONNECTION', label: 'Grid Connection', short: 'GRID', tone: 'blue', defaultKw: 250 },
-  { type: 'SOLAR_PANELS', label: 'Solar Panels', short: 'SOLAR', tone: 'green', defaultKw: 120 },
+  { type: 'GRID_CONNECTION', label: 'EDL / Utility Connection', short: 'GRID', tone: 'blue', defaultKw: 250 },
+  { type: 'SOLAR_PANELS', label: 'Rooftop Solar Panels', short: 'SOLAR', tone: 'green', defaultKw: 120 },
   { type: 'BATTERY_STORAGE', label: 'Battery Storage', short: 'BESS', tone: 'teal', defaultKw: 80 },
-  { type: 'DIESEL_GENERATOR', label: 'Diesel Generator', short: 'GEN', tone: 'amber', defaultKw: 150 },
-  { type: 'MAIN_DISTRIBUTION', label: 'Main Distribution', short: 'MDB', tone: 'dark', defaultKw: 400 },
-  { type: 'ENERGY_METER', label: 'Energy Meter', short: 'MTR', tone: 'neutral', defaultKw: 0 },
-  { type: 'SMART_SENSOR', label: 'Smart Sensor', short: 'SNS', tone: 'neutral', defaultKw: 0 },
+  { type: 'DIESEL_GENERATOR', label: 'On-site Diesel Generator', short: 'GEN', tone: 'amber', defaultKw: 150 },
+  { type: 'NATURAL_GAS_GENERATOR', label: 'Natural Gas Generator', short: 'GAS', tone: 'amber', defaultKw: 150 },
 ];
+
+const LEGACY_ASSET_META = {
+  EQUIPMENT_LOAD: { type: 'EQUIPMENT_LOAD', label: 'Equipment / Load', short: 'LOAD', tone: 'amber', defaultKw: 5 },
+  MAIN_DISTRIBUTION: { type: 'MAIN_DISTRIBUTION', label: 'Main Distribution', short: 'MDB', tone: 'dark', defaultKw: 400 },
+  ENERGY_METER: { type: 'ENERGY_METER', label: 'Energy Meter', short: 'MTR', tone: 'neutral', defaultKw: 0 },
+  SMART_SENSOR: { type: 'SMART_SENSOR', label: 'Smart Sensor', short: 'SNS', tone: 'neutral', defaultKw: 0 },
+};
 
 const STATUS_OPTIONS = [
   { value: 'ONLINE', label: 'Online' },
@@ -54,7 +60,7 @@ const STATUS_OPTIONS = [
   { value: 'OFFLINE', label: 'Offline' },
 ];
 
-const TYPE_META = Object.fromEntries(ASSET_CATALOG.map((item) => [item.type, item]));
+const TYPE_META = Object.fromEntries([...ASSET_CATALOG, ...Object.values(LEGACY_ASSET_META)].map((item) => [item.type, item]));
 
 function statusTone(status) {
   if (status === 'ONLINE') return 'green';
@@ -314,7 +320,7 @@ function DiagramCanvas({ facilityId, facilities, assets, canEdit, onNotify, onOp
 
       <Card className="diagram-canvas-card" ref={wrapperRef}>
         <div className="diagram-map-toolbar">
-          <div className="diagram-toolbar-left"><Button variant="secondary" size="sm" onClick={() => window.dispatchEvent(new Event('optipower-open-assets-navigation'))}>☰ Main menu</Button><strong>Energy flow map</strong><Select aria-label="Choose facility" value={facilityId} onChange={(event) => onFacilityChange(event.target.value)} options={facilities.map((facility) => ({ value: facility.id, label: facility.name }))} /></div>
+          <div className="diagram-toolbar-left"><Button variant="secondary" size="sm" onClick={() => window.dispatchEvent(new globalThis.Event('optipower-open-assets-navigation'))}>☰ Main menu</Button><strong>Energy flow map</strong><Select aria-label="Choose facility" value={facilityId} onChange={(event) => onFacilityChange(event.target.value)} options={facilities.map((facility) => ({ value: facility.id, label: facility.name }))} /></div>
           <div className="diagram-map-actions">
             <Button variant="secondary" size="sm" onClick={onOpenInventory}>Inventory</Button>
             <Button variant="secondary" size="sm" onClick={() => setSidePanelOpen((open) => !open)}>{sidePanelOpen ? 'Hide assets' : 'Show assets'}</Button>
@@ -394,9 +400,12 @@ const EMPTY_ASSET_FORM = {
   currentPowerKw: '',
   batteryChargePct: '',
   batteryEnergyKwh: '',
+  dailyOperatingHours: '8',
+  loadCategory: 'GENERAL',
 };
 
 export function AssetsPage({ role, onNotify }) {
+  const { t, locale } = useLocale();
   const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canEdit = role === 'owner' || role === 'manager' || role === 'analyst' || role === 'technician';
   const canManageInventory = role === 'owner' || role === 'manager' || role === 'technician';
@@ -468,6 +477,8 @@ export function AssetsPage({ role, onNotify }) {
       currentPowerKw: String(asset.currentPowerKw),
       batteryChargePct: asset.batteryChargePct != null ? String(asset.batteryChargePct) : '',
       batteryEnergyKwh: asset.metadata?.energyCapacityKwh != null ? String(asset.metadata.energyCapacityKwh) : '',
+      dailyOperatingHours: asset.metadata?.dailyOperatingHours != null ? String(asset.metadata.dailyOperatingHours) : '8',
+      loadCategory: asset.metadata?.loadCategory ?? 'GENERAL',
     });
     setFormOpen(true);
   }
@@ -486,9 +497,12 @@ export function AssetsPage({ role, onNotify }) {
         currentPowerKw: Number(form.currentPowerKw),
         batteryChargePct:
           form.assetType === 'BATTERY_STORAGE' ? Number(form.batteryChargePct) : null,
-        metadata: form.assetType === 'BATTERY_STORAGE' && form.batteryEnergyKwh !== ''
-          ? { ...(editingAsset?.metadata ?? {}), energyCapacityKwh: Number(form.batteryEnergyKwh) }
-          : (editingAsset?.metadata ?? null),
+        metadata: {
+          ...(editingAsset?.metadata ?? {}),
+          ...(form.assetType === 'BATTERY_STORAGE' && form.batteryEnergyKwh !== '' ? { energyCapacityKwh: Number(form.batteryEnergyKwh) } : {}),
+          ...(form.assetType === 'EQUIPMENT_LOAD' ? { dailyOperatingHours: Number(form.dailyOperatingHours) } : {}),
+          ...(form.assetType === 'EQUIPMENT_LOAD' ? { loadCategory: form.loadCategory } : {}),
+        },
       };
       if (editingAsset) {
         await apiRequest(`/assets/${editingAsset.id}`, { method: 'PATCH', body: payload });
@@ -612,33 +626,34 @@ export function AssetsPage({ role, onNotify }) {
 
       <Modal
         open={formOpen}
-        title={editingAsset ? 'Edit energy asset' : 'Add energy asset'}
+        title={editingAsset ? t('Edit energy asset') : t('Add energy asset')}
         description="This creates an inventory record. Status and power values are not synchronized with equipment unless readings are ingested."
         onClose={() => setFormOpen(false)}
       >
         <form className="facility-modal-form" onSubmit={saveAsset}>
           <Select
-            label="Facility"
+            label={t('Facility')}
             value={form.facilityId}
             onChange={(e) => setForm((f) => ({ ...f, facilityId: e.target.value }))}
             options={facilities.map((fac) => ({ value: fac.id, label: fac.name }))}
           />
           <TextInput
-            label="Asset name"
+            label={t('Asset name')}
             required
             minLength={2}
             value={form.name}
             onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
           />
+          <p className="widget-kpi-sub">{locale === 'ar' ? 'للمعدات والأحمال، أدخل القدرة الكهربائية المعتادة. هذا تقدير للتخطيط وليس قراءة عدّاد. يمكن إضافة البطارية بشكل مستقل عن الألواح الشمسية.' : 'For equipment/load, enter its typical electrical draw in kW. This is an estimate for planning, not a meter reading. A battery can be added independently of solar.'}</p>
           <div className="facility-form-row">
             <Select
-              label="Asset type"
+              label={t('Asset type')}
               value={form.assetType}
               onChange={(e) => setForm((f) => ({ ...f, assetType: e.target.value }))}
-              options={ASSET_CATALOG.map((item) => ({ value: item.type, label: item.label }))}
+              options={ASSET_CATALOG.map((item) => ({ value: item.type, label: t(item.label) }))}
             />
             <Select
-              label="Status"
+              label={t('Status')}
               value={form.status}
               onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
               options={STATUS_OPTIONS}
@@ -646,7 +661,7 @@ export function AssetsPage({ role, onNotify }) {
           </div>
           <div className="facility-form-row">
             <TextInput
-              label="Capacity (kW)"
+              label={t('Capacity (kW)')}
               type="number"
               min={0}
               required
@@ -654,7 +669,7 @@ export function AssetsPage({ role, onNotify }) {
               onChange={(e) => setForm((f) => ({ ...f, capacityKw: e.target.value }))}
             />
             <TextInput
-              label="Configured power (kW)"
+              label={t('Configured power (kW)')}
               type="number"
               required
               value={form.currentPowerKw}
@@ -663,9 +678,19 @@ export function AssetsPage({ role, onNotify }) {
           </div>
           {form.assetType === 'BATTERY_STORAGE' && (
             <div className="facility-form-row">
-              <TextInput label="Battery charge (%)" type="number" min={0} required max={100} value={form.batteryChargePct} onChange={(e) => setForm((f) => ({ ...f, batteryChargePct: e.target.value }))} />
-              <TextInput label="Energy capacity (kWh)" type="number" min={0.1} step="0.1" required value={form.batteryEnergyKwh} onChange={(e) => setForm((f) => ({ ...f, batteryEnergyKwh: e.target.value }))} />
+              <TextInput label={t('Battery charge (%)')} type="number" min={0} required max={100} value={form.batteryChargePct} onChange={(e) => setForm((f) => ({ ...f, batteryChargePct: e.target.value }))} />
+              <TextInput label={t('Energy capacity (kWh)')} type="number" min={0.1} step="0.1" required value={form.batteryEnergyKwh} onChange={(e) => setForm((f) => ({ ...f, batteryEnergyKwh: e.target.value }))} />
             </div>
+          )}
+          {form.assetType === 'BATTERY_STORAGE' && <p className="widget-kpi-sub">{locale === 'ar' ? 'يمكن إضافة البطارية دون ألواح شمسية. تستطيع تغذية الأحمال ما دامت مشحونة؛ ويقدّر النظام شحنها من الطاقة الشمسية فقط حالياً.' : 'A battery can be added without solar. It can serve loads while charged; this estimate only models solar charging, so a battery with no solar keeps its entered charge unless live battery telemetry is connected.'}</p>}
+          {form.assetType === 'EQUIPMENT_LOAD' && (
+            <>
+              <div className="facility-form-row">
+                <Select label="Load category" value={form.loadCategory} onChange={(e) => setForm((f) => ({ ...f, loadCategory: e.target.value }))} options={[{ value: 'GENERAL', label: 'General equipment' }, { value: 'HVAC', label: 'HVAC / heating / cooling' }, { value: 'LIGHTING', label: 'Lighting' }]} />
+                <TextInput label="Typical operating hours per day" type="number" min={0} max={24} step="0.5" required value={form.dailyOperatingHours} onChange={(e) => setForm((f) => ({ ...f, dailyOperatingHours: e.target.value }))} />
+              </div>
+              {form.loadCategory === 'HVAC' && <p className="widget-kpi-sub">The weather estimate will vary this load with outside temperature. Enter the equipment's electrical input rating, not its heating/cooling output rating.</p>}
+            </>
           )}
           <div className="modal-actions">
             <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancel</Button>

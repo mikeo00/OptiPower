@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   Area,
@@ -17,48 +18,30 @@ import {
   Button,
   Card,
   DataTable,
-  Modal,
   Select,
-  TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
+import { useLocale } from '../lib/LocaleContext.jsx';
 
-const EMPTY_FORM = {
-  facilityId: '',
-  assetId: '',
-  dataSource: 'SENSOR',
-  consumptionKwh: '',
-  powerDemandKw: '',
-  voltageV: '',
-  currentA: '',
-  renewableKw: '',
-  batterySocPct: '',
-  gridImportKw: '',
-  gridExportKw: '',
-};
-
-function sourceLabel() {
-  return 'Manual entry (unverified)';
-}
-
-export function MonitoringPage({ role, onNotify }) {
+export function MonitoringPage({ onNotify }) {
+  const { t } = useLocale();
+  const navigate = useNavigate();
   const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
-  const canIngest = role === 'owner' || role === 'manager' || role === 'technician';
 
-  const [facilityId, setFacilityId] = useState('all');
+  const [facilityId, setFacilityId] = useState(() => new globalThis.URLSearchParams(window.location.search).get('facilityId') || 'all');
   const [assetId, setAssetId] = useState('all');
-  const [range, setRange] = useState('24h');
+  const [range, setRange] = useState('10m');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [socketState, setSocketState] = useState('connecting');
 
-  useEffect(() => { if (sharedFacilityId) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
+  useEffect(() => { if (sharedFacilityId && !new globalThis.URLSearchParams(window.location.search).has('facilityId')) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
-  const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [saving, setSaving] = useState(false);
+  const [liveEstimate, setLiveEstimate] = useState(null);
+  const [estimateLoading, setEstimateLoading] = useState(false);
+  const [estimateError, setEstimateError] = useState('');
 
   const loadMonitoring = useCallback(async () => {
     setLoading(true);
@@ -77,6 +60,32 @@ export function MonitoringPage({ role, onNotify }) {
   useEffect(() => {
     loadMonitoring();
   }, [loadMonitoring]);
+
+  useEffect(() => {
+    const interval = globalThis.setInterval(loadMonitoring, 10 * 60 * 1000);
+    return () => globalThis.clearInterval(interval);
+  }, [loadMonitoring]);
+
+  const estimateFacilityId = facilityId !== 'all' ? facilityId : data?.facilities?.[0]?.id ?? '';
+  const loadLiveEstimate = useCallback(async () => {
+    if (!estimateFacilityId) return;
+    setEstimateLoading(true);
+    setEstimateError('');
+    try {
+      const result = await apiRequest(`/weather/facilities/${estimateFacilityId}/estimate`);
+      setLiveEstimate(result.estimate);
+    } catch (cause) {
+      setEstimateError(cause.message || 'Unable to load a weather estimate.');
+    } finally {
+      setEstimateLoading(false);
+    }
+  }, [estimateFacilityId]);
+
+  useEffect(() => {
+    loadLiveEstimate();
+    const timer = globalThis.setInterval(loadLiveEstimate, 10 * 60 * 1000);
+    return () => globalThis.clearInterval(timer);
+  }, [loadLiveEstimate]);
 
   useEffect(() => {
     const socket = io({
@@ -103,43 +112,6 @@ export function MonitoringPage({ role, onNotify }) {
     };
   }, [facilityId, assetId, loadMonitoring, onNotify]);
 
-  async function recordMeasurement(event) {
-    event.preventDefault();
-    setSaving(true);
-    setError('');
-    try {
-      await apiRequest('/monitoring/measurements', {
-        method: 'POST',
-        body: {
-          ...form,
-          assetId: form.assetId || null,
-          consumptionKwh: Number(form.consumptionKwh),
-          powerDemandKw: Number(form.powerDemandKw),
-          voltageV: form.voltageV === '' ? null : Number(form.voltageV),
-          currentA: form.currentA === '' ? null : Number(form.currentA),
-          renewableKw: Number(form.renewableKw),
-          batterySocPct: form.batterySocPct === '' ? null : Number(form.batterySocPct),
-          gridImportKw: Number(form.gridImportKw),
-          gridExportKw: Number(form.gridExportKw),
-        },
-      });
-      setModalOpen(false);
-      onNotify?.('Measurement recorded.');
-    } catch (cause) {
-      setError(cause.message || 'Unable to record measurement.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  function openRecordModal() {
-    setForm({
-      ...EMPTY_FORM,
-      facilityId: facilityId !== 'all' ? facilityId : data?.facilities?.[0]?.id ?? '',
-    });
-    setModalOpen(true);
-  }
-
   const assetColumns = [
     { key: 'name', label: 'Asset' },
     { key: 'facility', label: 'Facility', render: (a) => a.facility?.name ?? '—' },
@@ -161,7 +133,7 @@ export function MonitoringPage({ role, onNotify }) {
 
   const live = data?.live;
   const latest = live?.latest;
-
+  const estimateFacility = data?.facilities?.find((item) => item.id === estimateFacilityId);
   return (
     <div className="facilities-page">
       <div className="dashboard-header">
@@ -174,23 +146,13 @@ export function MonitoringPage({ role, onNotify }) {
                   ? 'RECONNECTING…'
                   : 'POLLING / OFFLINE'}
             </Badge>
-            <Badge tone="amber">MANUAL READINGS · SOURCE UNVERIFIED</Badge>
+            <Badge tone="amber">{data?.live?.latest?.dataSource === 'MODELLED' ? 'SIMULATED FROM FACILITY CONFIGURATION' : 'METER DATA WHEN AVAILABLE'}</Badge>
             {live?.simulatedExcludedCount > 0 && <Badge tone="amber">{live.simulatedExcludedCount} SIMULATED READINGS EXCLUDED</Badge>}
           </div>
-          <h1>Energy Monitoring</h1>
-          <p>Review recorded meter readings and anomalies. No meter connection is configured for this workspace.</p>
+          <h1>{t('Energy Monitoring')}</h1>
+          <p>{t('Review recorded meter readings and anomalies. No meter connection is configured for this workspace.')}</p>
         </div>
-        {canIngest && (
-          <div className="dashboard-toolbar">
-            <Button
-              variant="primary"
-              disabled={!data?.facilities?.length}
-              onClick={openRecordModal}
-            >
-              + Record measurement
-            </Button>
-          </div>
-        )}
+        {import.meta.env.DEV && <div className="dashboard-toolbar"><Button variant="secondary" onClick={() => navigate('/simulation-lab')}>Open Simulation Lab</Button></div>}
       </div>
 
       <Card className="dashboard-filters-card">
@@ -214,21 +176,48 @@ export function MonitoringPage({ role, onNotify }) {
             ]}
           />
           <Select
-            label="Time range"
+            label={t('Time range')}
             value={range}
             onChange={(e) => setRange(e.target.value)}
             options={[
-              { value: '1h', label: 'Last 1 hour' },
-              { value: '24h', label: 'Last 24 hours' },
-              { value: '7d', label: 'Last 7 days' },
+              { value: '10m', label: t('Last 10 minutes') },
+              { value: '1h', label: t('Last 1 hour') },
+              { value: '24h', label: t('Last 24 hours') },
+              { value: '7d', label: t('Last 7 days') },
             ]}
           />
           <div style={{ display: 'flex', alignItems: 'flex-end' }}>
             <Button variant="secondary" onClick={loadMonitoring} style={{ width: '100%' }}>
-              Refresh telemetry
+              {t('Refresh telemetry')}
             </Button>
           </div>
         </div>
+      </Card>
+
+      <Card className="widget-card">
+        <div className="widget-card-header">
+          <div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><Badge tone="neutral" dot>LIVE WEATHER ESTIMATE</Badge>{liveEstimate?.timeZone && <Badge tone="neutral">{liveEstimate.timeZone}</Badge>}</div>
+            <h2 style={{ margin: '10px 0 4px' }}>{estimateFacility?.name || 'Facility'} · {liveEstimate?.cityName || 'Weather location'}</h2>
+            <p className="widget-kpi-sub">Weather and inventory model, refreshed every 10 minutes. This is not a meter reading.</p>
+          </div>
+          <Button variant="secondary" disabled={estimateLoading || !estimateFacilityId} onClick={loadLiveEstimate}>{estimateLoading ? 'Refreshing…' : 'Refresh weather estimate'}</Button>
+        </div>
+        {estimateError && <p className="form-error" role="alert">{estimateError}</p>}
+        {liveEstimate?.available === false ? <div className="empty-state"><p>{liveEstimate.reason}</p><Button variant="secondary" onClick={() => navigate('/facilities')}>Set facility city</Button></div> : liveEstimate?.available && <>
+          <div className="dashboard-grid" style={{ marginTop: 8 }}>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Outside weather</span><strong className="widget-kpi-value">{liveEstimate.weather.temperatureC}°C</strong><span className="widget-kpi-sub">Cloud {liveEstimate.weather.cloudCoverPct}% · Solar radiation {Math.round(liveEstimate.weather.solarRadiationWm2)} W/m²</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Estimated facility demand</span><strong className="widget-kpi-value">{liveEstimate.current.demandKw == null ? '—' : `${liveEstimate.current.demandKw.toFixed(1)} kW`}</strong><span className="widget-kpi-sub">{liveEstimate.current.demandBasis}</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Solar output</span><strong className="widget-kpi-value">{liveEstimate.current.solarGenerationKw == null ? '—' : `${liveEstimate.current.solarGenerationKw.toFixed(1)} kW`}</strong><span className="widget-kpi-sub">Uses installed solar capacity and current radiation</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Battery estimate</span><strong className="widget-kpi-value">{liveEstimate.current.batterySocPct == null ? 'Not modeled' : `${liveEstimate.current.batterySocPct}%`}</strong><span className="widget-kpi-sub">Projected from the inventory starting charge</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Simulated meter counter</span><strong className="widget-kpi-value">{Number(data?.live?.meterCounterKwh || 0).toFixed(3)} kWh</strong><span className="widget-kpi-sub">Cumulative modeled energy since the first sample</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Samples in selected period</span><strong className="widget-kpi-value">{data?.live?.measurementCount ?? 0}</strong><span className="widget-kpi-sub">One modeled meter sample every 10 minutes</span></div></div>
+          </div>
+          {liveEstimate.current.demandKw != null && <p className="widget-kpi-sub" style={{ marginTop: 12 }}>Supply now: solar {liveEstimate.current.solarKw?.toFixed(1)} kW · battery {liveEstimate.current.batteryKw?.toFixed(1)} kW · on-site generator {liveEstimate.current.generatorKw?.toFixed(1)} kW · {liveEstimate.providerName || 'approved provider'} {liveEstimate.current.providerSupplyKw?.toFixed(1)} kW · grid connection {liveEstimate.current.gridImportKw?.toFixed(1)} kW · unserved {liveEstimate.current.unservedKw?.toFixed(1)} kW</p>}
+          {liveEstimate.current.unservedKw > 0 && <Badge tone="danger">Estimated shortfall: {liveEstimate.current.unservedKw.toFixed(1)} kW. Configured supply cannot cover modeled demand.</Badge>}
+          <div className="widget-chart-box" style={{ marginTop: 12 }}><ResponsiveContainer width="100%" height="100%"><AreaChart data={liveEstimate.hourly}><CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0"/><XAxis dataKey="time" tickFormatter={(value) => value.slice(11, 16)} minTickGap={30}/><YAxis/><Tooltip/><Legend/><Area type="monotone" dataKey="demandKw" name="Estimated demand (kW)" stroke="#111827" fill="#d1d5db"/><Area type="monotone" dataKey="solarGenerationKw" name="Solar generation (kW)" stroke="#10b981" fill="#a7f3d0"/><Area type="monotone" dataKey="generatorKw" name="On-site generator (kW)" stroke="#f59e0b" fill="#fde68a"/><Area type="monotone" dataKey="providerSupplyKw" name="Approved provider supply (kW)" stroke="#8b5cf6" fill="#ddd6fe"/><Area type="monotone" dataKey="gridImportKw" name="Grid connection (kW)" stroke="#64748b" fill="#cbd5e1"/></AreaChart></ResponsiveContainer></div>
+          <details style={{ marginTop: 10 }}><summary>How this estimate is made</summary><ul>{liveEstimate.assumptions.map((assumption) => <li key={assumption}>{assumption}</li>)}</ul><small>Weather source: {liveEstimate.weather.attribution}.</small></details>
+        </>}
       </Card>
 
       {error && <Card className="dashboard-error-card" role="alert"><span>{error}</span></Card>}
@@ -245,7 +234,7 @@ export function MonitoringPage({ role, onNotify }) {
                   {latest ? `${latest.powerDemandKw} kW` : '—'}
                 </div>
                 <span className="widget-kpi-sub">
-                  {latest ? sourceLabel() : 'No meter reading recorded'}
+                  {latest ? (latest.dataSource === 'MODELLED' ? 'Simulated from facility configuration' : latest.dataSource === 'SENSOR' ? 'Real meter reading' : latest.dataSource) : 'Waiting for first sample'}
                 </span>
               </div>
             </Card>
@@ -327,8 +316,9 @@ export function MonitoringPage({ role, onNotify }) {
                       <YAxis tick={{ fontSize: 11 }} />
                       <Tooltip />
                       <Legend />
+                      <Bar dataKey="renewableKw" name="Solar / renewable (kW)" stackId="src" fill="#10b981" />
+                      <Bar dataKey="generatorKw" name="Generator (kW)" stackId="src" fill="#f59e0b" />
                       <Bar dataKey="gridImportKw" name="Grid Import (kW)" stackId="src" fill="#64748b" />
-                      <Bar dataKey="renewableKw" name="Renewable (kW)" stackId="src" fill="#10b981" />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -357,7 +347,7 @@ export function MonitoringPage({ role, onNotify }) {
                 <div className="facility-alerts-list">
                   {data.anomalies.map((a) => (
                     <div key={a.id} className="facility-alert-item">
-                      <Badge tone="amber">{sourceLabel()}</Badge>
+                      <Badge tone="amber">{a.dataSource === 'SENSOR' ? 'Meter reading' : a.dataSource || 'Recorded reading'}</Badge>
                       <span>{a.anomalyReason} ({a.facility?.name})</span>
                       <small>{new Date(a.recordedAt).toLocaleTimeString()}</small>
                     </div>
@@ -369,81 +359,7 @@ export function MonitoringPage({ role, onNotify }) {
         </div>
       )}
 
-      <Modal
-        open={modalOpen}
-        title="Record energy measurement"
-        description="Enter a reading transcribed from a meter. This form does not connect to or verify a device."
-        onClose={() => setModalOpen(false)}
-      >
-        <form className="facility-modal-form" onSubmit={recordMeasurement}>
-          <Select
-            label="Facility"
-            value={form.facilityId}
-            onChange={(e) => setForm((f) => ({ ...f, facilityId: e.target.value }))}
-            options={(data?.facilities ?? []).map((f) => ({ value: f.id, label: f.name }))}
-          />
-          <div className="facility-form-row">
-            <TextInput
-              label="Consumption (kWh)"
-              type="number"
-              step="any"
-              min={0}
-              required
-              value={form.consumptionKwh}
-              onChange={(e) => setForm((f) => ({ ...f, consumptionKwh: e.target.value }))}
-            />
-            <TextInput
-              label="Power demand (kW)"
-              type="number"
-              step="any"
-              min={0}
-              required
-              value={form.powerDemandKw}
-              onChange={(e) => setForm((f) => ({ ...f, powerDemandKw: e.target.value }))}
-            />
-          </div>
-          <div className="facility-form-row">
-            <TextInput
-              label="Voltage (V)"
-              type="number"
-              step="any"
-              value={form.voltageV}
-              onChange={(e) => setForm((f) => ({ ...f, voltageV: e.target.value }))}
-            />
-            <TextInput
-              label="Current (A)"
-              type="number"
-              step="any"
-              value={form.currentA}
-              onChange={(e) => setForm((f) => ({ ...f, currentA: e.target.value }))}
-            />
-          </div>
-          <div className="facility-form-row">
-            <TextInput
-              label="Renewable (kW)"
-              type="number"
-              step="any"
-              min={0}
-              value={form.renewableKw}
-              onChange={(e) => setForm((f) => ({ ...f, renewableKw: e.target.value }))}
-            />
-            <TextInput
-              label="Battery SoC (%)"
-              type="number"
-              min={0}
-              max={100}
-              value={form.batterySocPct}
-              onChange={(e) => setForm((f) => ({ ...f, batterySocPct: e.target.value }))}
-            />
-          </div>
-          <div className="modal-actions">
-            <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={saving}>
-              {saving ? 'Recording…' : 'Record measurement'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
+
     </div>
   );
 }

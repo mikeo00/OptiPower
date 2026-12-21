@@ -10,6 +10,7 @@ export const facilitiesRouter = Router();
 const facilityBodySchema = z.object({
   name: z.string().trim().min(2).max(120),
   address: z.string().trim().min(2).max(240),
+  cityName: z.string().trim().max(120).optional().default(''),
   facilityType: z.enum(['FACTORY', 'HOTEL', 'HOSPITAL', 'COMMERCIAL', 'INDUSTRIAL', 'CIVILIAN']),
   buildingAreaSqm: z.coerce.number().positive().max(10_000_000),
   operatingSchedule: z.string().trim().min(2).max(120),
@@ -75,7 +76,7 @@ async function buildFacilityDashboard(facility) {
     const demand = Number(m.powerDemandKw || 0);
     const solar = demand > 0 ? Math.min(kwh, Number(m.renewableKw || 0) / demand * kwh) : 0;
     const grid = demand > 0 ? Math.min(kwh, Number(m.gridImportKw || 0) / demand * kwh) : kwh;
-    const tariff = Number(facility.energyTariff.match(/\$?\s*(\d+(?:\.\d+)?)/)?.[1]) || 0.14;
+    const tariff = Number(facility.energyTariff.match(/\$?\s*(\d+(?:\.\d+)?)/)?.[1]) || 0.56;
     row.consumptionKwh += kwh;
     row.solarKwh += solar;
     row.gridKwh += grid;

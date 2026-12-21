@@ -4,7 +4,7 @@ import { broadcastOrgEvent } from '../lib/realtime.js';
 
 export function parseTariffRate(energyTariff = '') {
   const match = String(energyTariff).match(/\$?\s*(\d+(?:\.\d+)?)\s*\/\s*kWh/i);
-  return match ? Number(match[1]) : 0.14;
+  return match ? Number(match[1]) : 0.56;
 }
 
 function round2(value) {
@@ -15,6 +15,8 @@ function getBucketKey(date, granularity) {
   const d = new Date(date);
   if (granularity === 'DAILY') {
     d.setUTCHours(0, 0, 0, 0);
+  } else if (granularity === 'TEN_MINUTES') {
+    d.setUTCMinutes(Math.floor(d.getUTCMinutes() / 10) * 10, 0, 0);
   } else {
     d.setUTCMinutes(0, 0, 0);
   }
@@ -25,6 +27,8 @@ function stepDate(baseDate, steps, granularity) {
   const d = new Date(baseDate);
   if (granularity === 'DAILY') {
     d.setUTCDate(d.getUTCDate() + steps);
+  } else if (granularity === 'TEN_MINUTES') {
+    d.setUTCMinutes(d.getUTCMinutes() + steps * 10);
   } else {
     d.setUTCHours(d.getUTCHours() + steps);
   }
@@ -99,7 +103,7 @@ function computeErrors(actuals, predictions) {
 }
 
 function runSeasonalMovingAverage({ history, granularity, horizonCount, startAfter }) {
-  const windowSize = granularity === 'DAILY' ? 7 : 24;
+  const windowSize = granularity === 'DAILY' ? 7 : granularity === 'TEN_MINUTES' ? 6 : 24;
   const recent = history.slice(-windowSize);
   const meanKwh = recent.reduce((sum, p) => sum + p.actualKwh, 0) / recent.length;
   const meanDemandKw = recent.reduce((sum, p) => sum + p.actualDemandKw, 0) / recent.length;
@@ -110,7 +114,7 @@ function runSeasonalMovingAverage({ history, granularity, horizonCount, startAft
   const bySlot = new Map();
   for (const item of history) {
     const d = new Date(item.timestamp);
-    const slot = granularity === 'DAILY' ? d.getUTCDay() : d.getUTCHours();
+    const slot = granularity === 'DAILY' ? d.getUTCDay() : granularity === 'TEN_MINUTES' ? d.getUTCHours() * 6 + Math.floor(d.getUTCMinutes() / 10) : d.getUTCHours();
     const list = bySlot.get(slot) ?? [];
     list.push(item);
     bySlot.set(slot, list);
@@ -119,7 +123,7 @@ function runSeasonalMovingAverage({ history, granularity, horizonCount, startAft
   const points = [];
   for (let h = 1; h <= horizonCount; h += 1) {
     const targetAt = stepDate(startAfter, h, granularity);
-    const slot = granularity === 'DAILY' ? targetAt.getUTCDay() : targetAt.getUTCHours();
+    const slot = granularity === 'DAILY' ? targetAt.getUTCDay() : granularity === 'TEN_MINUTES' ? targetAt.getUTCHours() * 6 + Math.floor(targetAt.getUTCMinutes() / 10) : targetAt.getUTCHours();
     const slotItems = bySlot.get(slot);
     const predictedKwh = slotItems?.length
       ? round2(slotItems.reduce((s, x) => s + x.actualKwh, 0) / slotItems.length)
@@ -223,7 +227,7 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
   });
 
   try {
-    const lookbackDays = run.granularity === 'DAILY' ? 90 : 30;
+  const lookbackDays = run.granularity === 'DAILY' ? 90 : run.granularity === 'TEN_MINUTES' ? 7 : 30;
     const since = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000);
     const measurements = await prisma.energyMeasurement.findMany({
       where: {

@@ -100,15 +100,17 @@ dashboardRouter.get(
     for (const m of measurements) {
       const start = bucketStart(m.recordedAt, period);
       const key = start.toISOString();
-      const row = buckets.get(key) ?? { start, totalKwh: 0, gridKwh: 0, solarKwh: 0, costUsd: 0, demandKw: 0, count: 0 };
+      const row = buckets.get(key) ?? { start, totalKwh: 0, gridKwh: 0, solarKwh: 0, generatorKwh: 0, costUsd: 0, demandKw: 0, count: 0 };
       const kwh = Number(m.consumptionKwh || 0);
       const power = Number(m.powerDemandKw || 0);
       const renewableKwh = power > 0 ? Math.min(kwh, Number(m.renewableKw || 0) / power * kwh) : 0;
       const gridKwh = power > 0 ? Math.min(kwh, Number(m.gridImportKw || 0) / power * kwh) : kwh;
-      const measuredSourceKwh = source === 'grid' ? gridKwh : source === 'solar' ? renewableKwh : source === 'battery' || source === 'generator' ? 0 : kwh;
+      const generatorKwh = power > 0 ? Math.min(kwh, Number(m.generatorKw || 0) / power * kwh) : 0;
+      const measuredSourceKwh = source === 'grid' ? gridKwh : source === 'solar' ? renewableKwh : source === 'generator' ? generatorKwh : source === 'battery' ? 0 : kwh;
       row.totalKwh += measuredSourceKwh;
       row.gridKwh += source === 'all' || source === 'grid' ? gridKwh : 0;
       row.solarKwh += source === 'all' || source === 'solar' ? renewableKwh : 0;
+      row.generatorKwh += source === 'all' || source === 'generator' ? generatorKwh : 0;
       const rate = tariffRate(m.facility?.energyTariff);
       if (rate != null) { row.costUsd += kwh * rate; pricedMeasurementCount += 1; }
       else unpricedMeasurementCount += 1;
@@ -119,11 +121,12 @@ dashboardRouter.get(
     const series = [...buckets.values()].sort((a, b) => a.start - b.start).map((r) => ({
       label: formatBucket(r.start, period), totalKwh: Math.round(r.totalKwh * 100) / 100,
       gridKwh: Math.round(r.gridKwh * 100) / 100, solarKwh: Math.round(r.solarKwh * 100) / 100,
-      batteryKwh: 0, generatorKwh: 0, predictedKwh: null, costUsd: unpricedMeasurementCount ? null : Math.round(r.costUsd * 100) / 100,
+      batteryKwh: 0, generatorKwh: Math.round(r.generatorKwh * 100) / 100, predictedKwh: null, costUsd: unpricedMeasurementCount ? null : Math.round(r.costUsd * 100) / 100,
     }));
     const totalConsumptionKwh = series.reduce((sum, p) => sum + p.totalKwh, 0);
     const totalGridKwh = series.reduce((sum, p) => sum + p.gridKwh, 0);
     const totalSolarKwh = series.reduce((sum, p) => sum + p.solarKwh, 0);
+    const totalGeneratorKwh = series.reduce((sum, p) => sum + p.generatorKwh, 0);
     const energyCostUsd = pricedMeasurementCount && !unpricedMeasurementCount
       ? Math.round(series.reduce((sum, p) => sum + p.costUsd, 0) * 100) / 100
       : null;
@@ -163,6 +166,7 @@ dashboardRouter.get(
           costDeltaPct: null,
           renewableSharePct,
           solarKwh: totalSolarKwh,
+          generatorKwh: totalGeneratorKwh,
           gridDependencyPct,
           gridKwh: totalGridKwh,
           batteryChargePct: null,
@@ -183,6 +187,8 @@ dashboardRouter.get(
         },
         alerts: alerts.map((a) => ({ id: a.id, severity: a.severity.toLowerCase(), title: a.title, facilityName: a.facility?.name ?? 'Workspace', timestamp: a.createdAt })),
         dataAvailable: measurements.length > 0,
+        meterDataAvailable: measurements.some((measurement) => measurement.dataSource === 'SENSOR' || measurement.dataSource === 'EXTERNAL_API'),
+        modelledDataAvailable: measurements.some((measurement) => measurement.dataSource === 'MODELLED'),
         simulatedExcludedCount,
       },
     });

@@ -5,6 +5,7 @@ import { enqueueJob, QUEUES } from '../lib/jobQueue.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { recordAuditLog } from '../services/auditService.js';
+import { env } from '../config/env.js';
 
 export const optimizationRouter = Router();
 
@@ -28,6 +29,7 @@ const runOptimizationSchema = z
     allowGenerator: z.boolean().default(true),
     generatorCostPerKwh: z.coerce.number().min(0.05).max(5).default(0.32),
     generatorMaxKw: z.coerce.number().nonnegative().max(50_000).optional(),
+    includeSimulatedData: z.boolean().optional().default(false),
   })
   .refine((data) => data.minBatterySocPct < data.maxBatterySocPct, {
     message: 'Minimum battery SoC must be less than maximum battery SoC',
@@ -44,6 +46,11 @@ optimizationRouter.get(
   '/',
   requireRole('OWNER', 'MANAGER', 'ANALYST'),
   asyncHandler(async (req, res) => {
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
+    const isProvider = org?.kind === 'PROVIDER';
+    const facilityWhere = isProvider
+      ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
+      : { organizationId: req.tenant.organizationId };
     const facilityId =
       typeof req.query.facilityId === 'string' && req.query.facilityId !== 'all'
         ? req.query.facilityId
@@ -51,13 +58,13 @@ optimizationRouter.get(
 
     const [facilities, runs] = await Promise.all([
       prisma.facility.findMany({
-        where: { organizationId: req.tenant.organizationId },
+        where: facilityWhere,
         select: { id: true, name: true, facilityType: true, energyTariff: true, gridConnection: true },
         orderBy: { name: 'asc' },
       }),
       prisma.optimizationRun.findMany({
         where: {
-          organizationId: req.tenant.organizationId,
+          ...(isProvider ? { facility: { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' } } : { organizationId: req.tenant.organizationId }),
           ...(facilityId ? { facilityId } : {}),
         },
         include: {
@@ -70,6 +77,7 @@ optimizationRouter.get(
         orderBy: { createdAt: 'desc' },
         take: 50,
       }).then((items) => items.filter((run) => (
+        run.assumptions?.simulationMode === true ||
         run.assumptions?.demandSource === 'RECENT_MEASUREMENTS' ||
         (run.assumptions?.demandSource === 'LATEST_FORECAST' && ['BASELINE', 'MODEL'].includes(run.assumptions?.forecastOrigin))
       )).slice(0, 20)),
@@ -86,7 +94,10 @@ optimizationRouter.get(
     const run = await prisma.optimizationRun.findFirst({
       where: {
         id: req.params.runId,
-        organizationId: req.tenant.organizationId,
+        OR: [
+          { organizationId: req.tenant.organizationId },
+          { facility: { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' } },
+        ],
       },
       include: {
         facility: { select: { id: true, name: true, energyTariff: true } },
@@ -97,7 +108,7 @@ optimizationRouter.get(
       },
     });
     if (!run) throw httpError(404, 'OPTIMIZATION_NOT_FOUND', 'Optimization run not found');
-    const dataSourceValid = run.assumptions?.demandSource === 'RECENT_MEASUREMENTS' ||
+    const dataSourceValid = run.assumptions?.simulationMode === true || run.assumptions?.demandSource === 'RECENT_MEASUREMENTS' ||
       (run.assumptions?.demandSource === 'LATEST_FORECAST' && ['BASELINE', 'MODEL'].includes(run.assumptions?.forecastOrigin));
     if (!dataSourceValid) throw httpError(404, 'OPTIMIZATION_NOT_FOUND', 'Optimization run not found');
 
@@ -115,26 +126,33 @@ optimizationRouter.post(
       const msg = parsed.error.issues[0]?.message || 'Invalid optimization parameters or constraints';
       throw httpError(400, 'INVALID_OPTIMIZATION_CONSTRAINTS', msg);
     }
+    if (parsed.data.includeSimulatedData && env.NODE_ENV === 'production') {
+      throw httpError(404, 'NOT_FOUND', 'Simulation optimization is unavailable');
+    }
 
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
     const facility = await prisma.facility.findFirst({
       where: {
         id: parsed.data.facilityId,
-        organizationId: req.tenant.organizationId,
+        ...(org?.kind === 'PROVIDER'
+          ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
+          : { organizationId: req.tenant.organizationId }),
       },
-      select: { id: true, name: true },
+      select: { id: true, name: true, organizationId: true },
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
     const { facilityId, name, objective, ...inputs } = parsed.data;
     const run = await prisma.optimizationRun.create({
       data: {
-        organizationId: req.tenant.organizationId,
+        organizationId: facility.organizationId,
         facilityId,
         requestedById: req.auth.userId,
         name,
         objective,
         status: 'QUEUED',
         inputs,
+        assumptions: inputs.includeSimulatedData ? { simulationMode: true } : undefined,
       },
       include: {
         facility: { select: { id: true, name: true } },

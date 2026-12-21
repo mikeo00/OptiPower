@@ -85,7 +85,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       generators.reduce((sum, a) => sum + Number(a.capacityKw || 0), 0);
 
     // Determine 24h demand profile from latest hourly forecast, recent measurements, or facility area
-    const latestForecast = await prisma.forecastRun.findFirst({
+    const latestForecast = run.inputs.includeSimulatedData ? null : await prisma.forecastRun.findFirst({
       where: {
         organizationId: run.organizationId,
         facilityId: run.facilityId,
@@ -101,7 +101,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       where: {
         organizationId: run.organizationId,
         facilityId: run.facilityId,
-        dataSource: { not: 'SIMULATED' },
+        dataSource: run.inputs.includeSimulatedData ? 'SIMULATED' : { not: 'SIMULATED' },
         recordedAt: { gte: new Date(Date.now() - 7 * 86400000) },
       },
       orderBy: { recordedAt: 'desc' },
@@ -128,7 +128,8 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       ? Math.min(solarCapacityKw, hourlySolar[hour])
       : hourlySolar[hour];
     if ((latestForecast?.points?.length ?? 0) < 12 && recentMeasurements.length < 12) {
-      throw new Error(`Insufficient measured history: scenario analysis requires at least 12 readings in the last 7 days; found ${recentMeasurements.length}.`);
+      const sourceLabel = run.inputs.includeSimulatedData ? 'simulated' : 'measured';
+      throw new Error(`Insufficient ${sourceLabel} history: scenario analysis requires at least 12 readings in the last 7 days; found ${recentMeasurements.length}.`);
     }
 
     let demandSource;
@@ -362,6 +363,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
           renewableUtilizationPct,
           schedule,
           assumptions: {
+            simulationMode: Boolean(run.inputs.includeSimulatedData),
             demandSource,
             forecastOrigin: latestForecast?.origin ?? null,
             solarCapacityKw,
@@ -375,7 +377,9 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
             initialSocPct,
             generatorMaxKw,
             peakTargetKw: round2(peakTargetKw),
-            safetyNotice: 'Advisory schedule only — equipment is never controlled automatically.',
+            safetyNotice: run.inputs.includeSimulatedData
+              ? 'Simulation only — based on generated intervals; no equipment is controlled and this is not an operational recommendation.'
+              : 'Advisory schedule only — equipment is never controlled automatically.',
           },
           completedAt: new Date(),
         },

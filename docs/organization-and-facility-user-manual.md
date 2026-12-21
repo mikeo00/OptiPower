@@ -40,6 +40,57 @@ If a value is unknown, leave an optional field blank. Do not guess a technical v
 
 When power stays roughly steady, a quick relationship is **energy (kWh) = power (kW) × time (hours)**. For example, 2 kW for 3 hours is about 6 kWh. Use that only to understand the units; enter a value calculated from a real meter only when you know the meter interval and are authorized to do so.
 
+### Electrical and energy glossary for developers
+
+These are the electrical and energy words used in OptiPower's forms, charts, map, and calculation screens. The last column explains what the software means by the term; it is not an electrical design instruction.
+
+| Term in the website | Plain-language meaning | How to understand it in OptiPower |
+| --- | --- | --- |
+| **Power / load** | The rate at which a site or device is using or producing electricity right now or during a short interval. | Usually shown in kW. A load is something that consumes electricity, such as a pump or building. |
+| **Demand / power demand** | The power draw observed over a meter's demand interval. It can vary over time. | Monitoring stores this in kW. The Overview's “current demand” is just the newest recorded entry; “peak demand” is the highest entry in the selected range. Neither is guaranteed to be live. |
+| **Energy / consumption** | Electricity used over time. | Shown in kWh. Overview sums saved consumption entries in the selected range. The entries must represent interval energy, not repeated cumulative meter totals. |
+| **Voltage (V)** | Electrical potential difference, measured in volts. A meter may report it for one or more conductors/phases. | Optional field in Monitoring. Copy the meter's value and units; do not infer or calculate it from other fields. |
+| **Current (A)** | Electrical current, measured in amperes. | Optional Monitoring field. Copy the value from a suitable meter. A current value alone does not tell OptiPower the facility's energy use. |
+| **Rated capacity / asset capacity (kW)** | A manufacturer's or site's stated power limit for equipment. | Inventory's Capacity field. It is not the current output and is not a measurement. For solar, the optimizer uses active inventory capacity as a ceiling on measured solar output. For a battery or generator, it can limit scenario power. |
+| **Energy capacity (kWh)** | How much energy a battery can store when full, under the capacity definition provided by its manufacturer/operator. | Required separately from battery kW for the optimizer to model storage. Copy the usable energy value from the battery documentation/system. Do not convert from kW by guessing a number of hours. |
+| **kVA (kilovolt-ampere)** | A measure of electrical “apparent power,” often used for transformer or service ratings. | It is not interchangeable with kW. If a grid connection record mentions kVA, keep the unit in the description; do not enter it as kW. The current optimizer's import limit is entered in kW. |
+| **Power factor** | A relationship between useful real power (kW) and apparent power (kVA) in an AC system. | It appears as an electrical indicator in the product, but the current facility dashboard does not calculate a validated value. Do not treat a blank/unavailable value as 1.0 or as “perfect.” |
+| **Grid / utility** | The external electricity network supplying the site and sometimes accepting exported electricity. | A Grid Connection map node is a drawing symbol. The map does not know the physical service wiring or protection configuration. |
+| **Grid import** | Electricity the site takes from the utility. | Entered/measured in kW in supported data. Dashboard grid share is derived from the saved measurement source fields. It is not a utility bill check. |
+| **Grid export** | Electricity sent from the site back to the utility, when the site and its agreement allow it. | A measurement field in the data model. Do not assume a solar installation is allowed to export; confirm with the utility and site professional. |
+| **Renewable / solar output** | Power produced by an on-site renewable source, commonly solar panels. | Monitoring's renewable kW should be a measured output, not the panel system's rated capacity. The optimizer uses recorded hourly renewable values; missing hours are treated as zero. |
+| **Battery state of charge (SoC)** | The battery system's reported charge level, expressed as a percentage. | Monitoring reading or battery inventory value. The optimizer needs a confirmed charge percentage and energy capacity. A percentage without the battery's kWh capacity is not enough to calculate stored energy. |
+| **Charging / discharging** | Charging stores energy in a battery; discharging releases stored energy. | The Optimization chart uses positive kW for charging and negative kW for discharging. These are proposed scenario actions only; the app does not command a battery. |
+| **Generator** | Equipment that produces electricity, often from diesel or another fuel. | The optimizer can model an installed, eligible generator's kW limit and an assumed fuel/operating price. A scenario is not permission or an instruction to run it. |
+| **Main Distribution Board (MDB)** | A panel that receives electricity and distributes it to downstream circuits/equipment. | A conceptual map node. It has no calculation effect by itself and does not describe breakers, phases, grounding, or circuit layout. |
+| **Energy meter / smart sensor** | A meter records electrical quantities; a sensor may report measurements or equipment conditions. | Map symbols only unless there is a real inventory record and a configured integration. In this website, a manually entered “SENSOR” reading is still unverified manual data. A line to a sensor on the map is only a visual link, not a communications or power connection. |
+| **Tariff / rate** | The price charged for energy, often in currency per kWh. | Overview estimates cost from recorded kWh and a parseable facility tariff. Forecasting may use the software's $0.14/kWh fallback when it cannot parse a tariff. Optimization has its own assumed off-peak, shoulder, and peak rates unless an approved provider tariff plan supplies rates. |
+| **Time-of-use (TOU) tariff** | A tariff where the price changes according to time of day or another schedule. | Optimization's three rate fields represent assumed price bands. Copy the applicable contract terms; its example defaults are not verified utility prices. |
+| **Off-peak / shoulder / peak** | Lower, middle, and higher price periods in a tariff. The precise definitions depend on the utility's tariff. | Optimization labels for scenario pricing. They are not universal times. Use the schedule in the actual tariff, converted to UTC for the current optimizer. |
+| **Peak demand** | The largest power demand observed or expected over a specified period. | Overview peak is the maximum saved demand reading in the selected date range. Optimization's peak reduction is a modeled comparison under its limits, not a utility-confirmed billing peak reduction. |
+| **Maximum grid import** | A chosen upper bound for grid power in a scenario; it may represent a contractual/site limit if verified. | Optimization constraint in kW. The default is only a placeholder. Do not treat it as the site's safe electrical rating unless it is confirmed from proper records. |
+| **Dispatch** | A plan for which source or storage might provide power at different times. | Optimization produces a hypothetical schedule for grid, battery, solar, and generator. “Dispatch” here does not mean the software operates those devices. |
+| **Peak shaving** | Trying to reduce the highest grid draw by shifting load or using another source/storage. | An Optimization objective. The displayed reduction is calculated from the scenario assumptions; verify feasibility with operations and electrical staff. |
+| **Energy arbitrage** | In a tariff scenario, storing energy when the assumed price is lower and using it when the assumed price is higher. | A modeled battery strategy. Savings depend on correct rates, battery capacity/charge, efficiency, degradation, and operating constraints; the current simplified model does not include every real-world cost. |
+| **Load shifting** | Moving flexible electricity use from one time to another. | A possible operational idea, not a setting the app applies. Only site staff can determine which loads may be moved without affecting safety or production. |
+| **Telemetry / measurement** | A timestamped reading captured from a meter or monitoring source. | The app currently supports manual readings, which are explicitly unverified. The text “SENSOR” is only a source label and is not proof of a device connection. |
+| **Interval / bucket** | The time span represented by a reading or grouped chart point. | Hourly and daily charts aggregate entries into time buckets. Keep the reading interval clear; do not compare an hourly kWh value directly with a daily total. |
+| **Baseline** | A reference case used for comparison. | In Optimization it is the modeled cost/demand before the proposed scenario actions. In Forecasting, “baseline” names a simpler forecasting algorithm. It is not automatically the utility's official baseline. |
+| **Forecast / confidence band** | A model's estimate of future use and a range around that estimate. | A forecast is calculated from historical readings and built-in smoothing/seasonality assumptions. The band expresses model uncertainty, not a guarantee that actual use will stay inside it. |
+| **Carbon / emissions estimate** | An approximate greenhouse-gas quantity associated with electricity use. | Overview applies a fixed 0.41 kg CO₂ per grid kWh factor. It is not a utility- or location-specific verified emissions report. |
+| **Online / Offline / Fault / Warning / Standby** | Operational labels describing an item's reported/configured state. | On a real inventory record these are entered status values, not automatically verified device states unless a trusted integration supplies them. On a library symbol they are just diagram settings. |
+| **Simulated data** | Artificial data generated for demonstration/development. | Simulated measurements and simulated forecast runs are excluded from operational dashboards and eligible calculations. Do not use them to make facility decisions. |
+
+#### A developer's mental model
+
+Think of the application as three separate layers:
+
+1. **Measurements:** time-stamped facts entered from a source. They drive Monitoring, most Overview values, and Forecasting.
+2. **Inventory:** records describing equipment that is installed. A subset of its capacities and status can constrain Optimization.
+3. **Diagram:** a saved visual layout of inventory records and/or generic symbols. Positions and arrows do not feed the calculations.
+
+The optimizer combines eligible measurement history (or an eligible forecast), tariff assumptions, and supported real inventory constraints to calculate a scenario. If one layer is incomplete, the result is incomplete; adding a map symbol does not fill in missing measurements or equipment records.
+
 ## 2. Create and configure an organization
 
 An **organization** is the top-level workspace for one company, customer, or utility. Facilities, people, readings, forecasts, and reports belong to an organization. If you manage separate companies, create separate organizations instead of mixing their facilities together.
@@ -82,13 +133,14 @@ A **facility** is one physical site, such as a plant, hotel, hospital, or office
 | --- | --- |
 | Facility name | A name people at your organization recognize, such as “North Plant”. |
 | Address | The real street address or site location. |
+| City / town | Search for and select the nearest city. The selection stores coordinates and its time zone for live weather estimates. |
 | Facility type | The closest category. It helps organize the site; it is not a measurement. |
 | Building area | Floor area in square metres (m²), from building records if available. |
-| Operating schedule | A plain description such as `24/7` or `Mon–Fri 08:00–18:00`. This is descriptive site information. |
-| Time zone | The facility's actual IANA time zone, for example `Asia/Beirut`. Do not use a person's home time zone. |
+| Operating hours | Choose 24/7, weekdays 08:00–17:00, or one of the daily schedules. A custom schedule can cross midnight, e.g. `Daily 07:00-02:00`. The selected window changes the weather-based load estimate. |
+| Time zone | Filled from the selected city. It controls when the schedule is open and which weather forecast hours are used. |
 | Energy tariff | Enter the rate from a recent utility contract or bill. For a single rate, use a clear format such as `$0.14/kWh`. Do not copy a sample rate without checking it. |
 | Grid connection | A description from site documentation, such as the service name or known connection rating. If you do not know the technical rating, ask the facilities/electrical team; do not infer it. |
-| Latitude / longitude | Optional map coordinates. Leave blank if unknown. |
+| Coordinates | Filled automatically by the selected city; they are used to request weather data. |
 | Provider / tariff plan | Optional. Choose a linked provider only if the provider is actually set up in OptiPower. Its connection request and rates become active only after provider approval. |
 
 ### The room and zone calculator
@@ -109,7 +161,7 @@ For each real item, enter:
 
 1. **Facility:** the site where it is installed.
 2. **Asset name:** a unique, recognizable name, for example `Main meter`, `Roof PV inverter 1`, or `Battery cabinet A`.
-3. **Asset type:** choose the closest available category: grid connection, solar panels, battery storage, diesel generator, main distribution, energy meter, or smart sensor.
+3. **Asset type:** choose the closest available category: equipment/load, grid connection, solar panels, battery storage, diesel generator, main distribution, energy meter, or smart sensor.
 4. **Status:** use the status confirmed by the responsible site team. Do not mark something Online just because it appears in the inventory.
 5. **Capacity (kW):** the equipment's rated maximum power, copied from a nameplate or verified equipment record. kW is a power limit, not stored energy.
 6. **Configured power (kW):** the value currently recorded in the asset form. It is a configuration value and **is not live telemetry**. Do not treat it as the equipment's present output.
@@ -118,6 +170,24 @@ For each real item, enter:
 If a nameplate says `50 kW`, that gives a power rating. It does not tell you the battery stores `50 kWh`; those are different quantities. If you cannot find the battery's energy capacity, leave the battery out of the modeled scenario until a qualified person confirms it.
 
 ### Do equipment assets change the numbers?
+
+#### Model the facility's consumers
+
+Use **Equipment / Load** for things that use electricity: for example an air conditioner, pump, refrigerator, lighting group, or production machine. Pick **General**, **HVAC**, or **Lighting**, then enter its typical electrical input in kW and operating hours per day. The weather estimator uses HVAC category and outside temperature to vary heating/cooling demand and uses daylight to reduce its lighting estimate. This estimates demand while operating; it is not measured kWh. Add separate records for equipment with different schedules. Avoid entering an entire building and each appliance inside it at the same time, because that counts the same demand twice.
+
+In development, Monitoring links to a separate **Simulation Lab**. Choose the facility and a start date/time, then the interval and how many hours to fast-forward. A run creates timestamped `SIMULATED` readings quickly; it does not wait for wall-clock time. The time is interpreted against the facility time zone and operating schedule. Sun strength scales solar output, and the optional daylight override lets you test longer or shorter sun windows. Lighting and HVAC controls add simulated demand; the generator control makes installed diesel capacity available or unavailable. Installed battery kW, kWh capacity, and starting charge are used to simulate charging from surplus solar and discharging against demand.
+
+With no Equipment / Load records, demand falls back to a rough building-area estimate, with the lab's lights and HVAC added on top. This is a **planning demonstration**, not a calibrated Lebanon load model, bill, or real-time dispatch result. It does not simulate battery degradation, generator fuel limits, EDL outages, or EDZ settlement. Simulated readings are saved for inspection and the lab's sandbox optimizer, but normal Overview, Monitoring, Forecasting, and optimization input continue to exclude them. The lab does not create operational alerts or control physical equipment.
+
+Owners and managers can send a run with at least 12 generated intervals to **Test optimizer with these simulated intervals**. That queues the existing optimization engine against simulated history and opens the result in Optimization with a `SIMULATION SANDBOX` label. This validates calculation flow and source assumptions; its cost/savings values are illustrative and must never be treated as a facility recommendation. Forecasting still requires real, non-simulated history.
+
+#### Lebanon supply sources and ownership
+
+Think of a facility as having demand and one or more ways of meeting that demand. EDL, a private neighborhood generator, an EDZ subscription, rooftop solar, and a battery can coexist at one facility. Facility inventory is for equipment installed at that site. A provider connection is a separate service/billing relationship. Provider organizations can now list their service cities and shared supply assets (grid connection, solar, diesel or gas generator, and battery) on the Provider page.
+
+The current data model supports one linked provider organization per facility. Providers are found by city coverage; a facility only sees a provider if the provider lists that city, except an existing assignment remains visible if coverage later changes. Facility load inputs are entered in approximate amps and converted to internal kW using the selected phase, voltage, and a 0.9 power-factor assumption. The facility's estimated demand is compared with the provider's contracted amp limit and declared source inventory. Provider solar contribution follows local weather; declared generator capacity is assumed dispatchable. These remain estimates without live provider telemetry or outage status. For a measured multi-source energy balance, use meter/inverter readings that identify demand, grid import, grid export, solar output, and generator output separately. The current measurement feed does not yet provide a complete per-provider settlement ledger.
+
+Net-metering/export credits need actual bidirectional meter data and the applicable provider settlement rules. A diagram connection is only a visual description; it does not switch sources or establish safe wiring. Use qualified electrical professionals and provider documentation for real installation and switching decisions.
 
 **The saved inventory can affect Optimization. The map drawing itself does not.** A symbol from **Asset library**, its position, and its arrows are only a diagram. They do not create equipment, change a calculation, or control anything.
 
@@ -182,6 +252,18 @@ Choose **Record measurement** and enter readings from the same facility and read
 The page assigns a timestamp when the entry is saved. Enter readings promptly and keep each reading's interval consistent. If the source is a hand entry, assume it is unverified until checked against the original meter record. If meter integration is later configured, confirm its timestamp, units, facility mapping, and data source before treating it as live.
 
 Use the monitoring facility, asset, and time-range filters to narrow the view. Check the readings table and source labels, not just the charts. A chart can be mathematically correct while its manually entered input is wrong.
+
+### Live weather estimate (separate from meter readings)
+
+The Monitoring page also shows a **Live Weather Estimate** for the selected facility. It requests current weather and a 24-hour forecast for the city selected in Facility settings, then combines shortwave solar radiation, installed solar capacity, equipment/load records, the facility's opening hours, temperature-sensitive HVAC loads, battery inventory, diesel generators, and configured grid/provider access. It refreshes every ten minutes or when you click **Refresh weather estimate**.
+
+Solar generation is forced to zero whenever the weather feed says it is night, even if a small nonzero radiation value is returned. At night, a facility's modeled demand is supplied by its charged battery first, then eligible on-site generators, then available provider/grid capacity; any remaining unmet load is shown rather than attributed to solar. A facility schedule and temperature still affect demand independently of daylight.
+
+This is an estimate, not a real meter value. The weather API supplies model-based outdoor conditions; it does not know your panels' shade, angle, inverter condition, building occupancy, actual thermostat, generator fuel, or whether EDL/private service has just cut off. An asset marked Online is assumed available. Set an asset Offline if you know it is unavailable; the app has no utility outage feed. The estimated battery charge starts from its saved inventory charge and is projected through the next 24 hours; it is not a live BMS reading. Keep this card separate from the measured-value charts and bills.
+
+For useful demand estimates, add installed **Equipment / Load** records in Inventory. Mark loads as General, HVAC, or Lighting, enter their electrical input rating and typical hours, and set the facility opening schedule. In cold weather an HVAC-classified load estimates more demand; a lighting-classified load estimates less during daylight. If there are no equipment loads, the estimator uses the saved zone estimate when one exists. If neither exists, demand is unavailable rather than guessed. The facility can therefore show a supply shortfall when configured generation and grid capacity cannot cover modeled demand.
+
+Normal Overview and Forecasting still use saved non-simulated readings; the weather estimate does not write invented readings into the database. To test fast time changes or altered sun, use the separate Simulation Lab. The Lab's simulation clock is not a manual timestamp for normal Monitoring.
 
 ### When a reading looks wrong
 

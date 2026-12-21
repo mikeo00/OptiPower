@@ -8,6 +8,7 @@ import { FacilitiesPage } from './pages/FacilitiesPage.jsx';
 import { FacilityDetailPage } from './pages/FacilityDetailPage.jsx';
 import { AssetsPage } from './pages/AssetsPage.jsx';
 import { MonitoringPage } from './pages/MonitoringPage.jsx';
+import { SimulationLabPage } from './pages/SimulationLabPage.jsx';
 import { ForecastingPage } from './pages/ForecastingPage.jsx';
 import { OptimizationPage } from './pages/OptimizationPage.jsx';
 import { NotificationsPage } from './pages/NotificationsPage.jsx';
@@ -20,8 +21,13 @@ import { AcceptInvitationPage, ForgotPasswordPage, LoginPage, RegisterPage, Rese
 import { Button, Card, TextInput } from './components/ui/index.jsx';
 import { Icon } from './components/Icon.jsx';
 import { apiRequest } from './lib/api.js';
+import { LocaleProvider } from './lib/LocaleContext.jsx';
 
 export default function App() {
+  return <LocaleProvider><AppRoutes /></LocaleProvider>;
+}
+
+function AppRoutes() {
   const { session, loading } = useAuth();
   const location = useLocation();
   if (loading) return <main className="auth-loading"><span className="skeleton auth-loading-mark"/><span>Checking your secure session…</span></main>;
@@ -79,6 +85,7 @@ function AuthenticatedApp() {
         <Route path="/facilities/:facilityId" element={<FacilityDetailPage/>}/>
         <Route path="/assets" element={<AssetsPage role={role} onNotify={setToast}/>}/>
         <Route path="/monitoring" element={<MonitoringPage role={role} onNotify={setToast}/>}/>
+        <Route path="/simulation-lab" element={import.meta.env.DEV && ['owner', 'manager', 'technician'].includes(role) ? <SimulationLabPage role={role}/> : <Navigate to="/monitoring" replace/>}/>
         <Route path="/forecasting" element={<ForecastingPage role={role} onNotify={setToast}/>}/>
         <Route path="/optimization" element={<OptimizationPage role={role} onNotify={setToast}/>}/>
         <Route path="/notifications" element={<NotificationsPage role={role} onNotify={setToast}/>}/>

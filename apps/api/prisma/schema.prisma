@@ -28,6 +28,8 @@ model Organization {
   name         String
   kind         OrganizationKind     @default(CONSUMER)
   category     OrganizationCategory @default(GENERAL)
+  serviceCities String[]             @default([])
+  supplyAssets Json?
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
   facilities   Facility[]
@@ -60,10 +62,11 @@ model Facility {
   organization      Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   name              String
   address           String               @default("")
+  cityName          String               @default("")
   facilityType      FacilityType         @default(COMMERCIAL)
   buildingAreaSqm   Float                @default(2500)
   operatingSchedule String               @default("24/7")
-  energyTariff      String               @default("Standard Commercial ($0.14/kWh)")
+  energyTariff      String               @default("$0.56/kWh (Lebanon private generator reference, Nov 2026)")
   gridConnection    String               @default("3-Phase 400V / 500 kVA")
   timeZone          String               @default("UTC")
   latitude          Float?
@@ -119,6 +122,9 @@ model ProviderTariffPlan {
   peakStartHour     Int          @default(16)
   peakEndHour       Int          @default(21)
   maxGridCapacityKw Float        @default(500)
+  maxGridCapacityAmps Float?
+  capacityPhase String       @default("THREE_PHASE")
+  capacityVoltageV Float     @default(400)
   isDefault         Boolean      @default(false)
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
@@ -277,6 +283,7 @@ model DashboardLayout {
 }
 
 enum AssetType {
+  EQUIPMENT_LOAD
   GRID_CONNECTION
   SOLAR_PANELS
   BATTERY_STORAGE
@@ -332,6 +339,7 @@ model EnergyDiagram {
 enum DataSourceType {
   SENSOR
   SIMULATED
+  MODELLED
   EXTERNAL_API
 }
 
@@ -346,6 +354,7 @@ model EnergyMeasurement {
   voltageV       Float?
   currentA       Float?
   renewableKw    Float          @default(0)
+  generatorKw    Float          @default(0)
   batterySocPct  Float?
   gridImportKw   Float          @default(0)
   gridExportKw   Float          @default(0)
@@ -368,6 +377,7 @@ enum JobStatus {
 }
 
 enum ForecastGranularity {
+  TEN_MINUTES
   HOURLY
   DAILY
 }

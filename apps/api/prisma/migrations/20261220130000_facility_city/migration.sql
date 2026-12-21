@@ -1,0 +1,1 @@
+ALTER TABLE "Facility" ADD COLUMN "cityName" TEXT NOT NULL DEFAULT '';

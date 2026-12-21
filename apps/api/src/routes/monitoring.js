@@ -7,6 +7,7 @@ import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../m
 import { detectAnomaly, telemetryProviders } from '../services/telemetryProviders.js';
 import { createAlert } from '../services/alertService.js';
 import { env } from '../config/env.js';
+import { getFacilityScheduleState } from '../services/facilityEstimateService.js';
 
 export const monitoringRouter = Router();
 
@@ -19,6 +20,7 @@ const recordSchema = z.object({
   voltageV: z.coerce.number().nonnegative().max(100_000).nullable().optional(),
   currentA: z.coerce.number().nonnegative().max(100_000).nullable().optional(),
   renewableKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
+  generatorKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
   batterySocPct: z.coerce.number().min(0).max(100).nullable().optional(),
   gridImportKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
   gridExportKw: z.coerce.number().nonnegative().max(1_000_000).optional().default(0),
@@ -28,7 +30,37 @@ const simulateSchema = z.object({
   facilityId: z.string().min(1),
   assetId: z.string().min(1).nullable().optional(),
   spike: z.boolean().optional().default(false),
+  recordedAt: z.coerce.date().optional(),
+  controls: z.object({
+    solarMultiplier: z.coerce.number().min(0).max(2).optional().default(1),
+    daylightHours: z.coerce.number().min(6).max(16).optional(),
+    lightingEnabled: z.boolean().optional().default(true),
+    lightingKw: z.coerce.number().min(0).max(100_000).optional().default(0),
+    hvacEnabled: z.boolean().optional().default(true),
+    hvacKw: z.coerce.number().min(0).max(100_000).optional().default(0),
+    generatorEnabled: z.boolean().optional().default(true),
+    intervalMinutes: z.coerce.number().min(5).max(60).optional().default(15),
+    batterySocPct: z.coerce.number().min(0).max(100).optional(),
+  }).optional().default({}),
 });
+
+function getFacilityClock(date, timeZone) {
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone || 'UTC', year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: 'numeric', hourCycle: 'h23',
+    }).formatToParts(date);
+  } catch {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC', year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: 'numeric', hourCycle: 'h23',
+    }).formatToParts(date);
+  }
+  const fields = Object.fromEntries(parts.filter((part) => part.type !== 'literal').map((part) => [part.type, Number(part.value)]));
+  const dayOfYear = Math.floor((Date.UTC(fields.year, fields.month - 1, fields.day) - Date.UTC(fields.year, 0, 0)) / 86_400_000);
+  return { hour: fields.hour, minute: fields.minute, dayOfYear };
+}
 
 monitoringRouter.use(requireAuth, requireOrganization);
 
@@ -127,7 +159,7 @@ monitoringRouter.post(
 
     const facility = await prisma.facility.findFirst({
       where: { id: parsed.data.facilityId, organizationId: req.tenant.organizationId },
-      select: { id: true, buildingAreaSqm: true },
+      select: { id: true, buildingAreaSqm: true, timeZone: true, operatingSchedule: true },
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
@@ -139,11 +171,46 @@ monitoringRouter.post(
       if (!asset) throw httpError(404, 'ASSET_NOT_FOUND', 'Asset not found in this facility');
     }
 
+    const inventory = await prisma.energyAsset.findMany({
+      where: { facilityId: facility.id, organizationId: req.tenant.organizationId, status: { in: ['ONLINE', 'WARNING', 'STANDBY'] } },
+      select: { assetType: true, capacityKw: true, batteryChargePct: true, metadata: true },
+    });
+    const recordedAt = parsed.data.recordedAt ?? new Date();
+    const facilityClock = getFacilityClock(recordedAt, facility.timeZone);
+    const facilitySchedule = getFacilityScheduleState(facility.operatingSchedule, recordedAt, facility.timeZone);
+    const loads = inventory.filter((asset) => asset.assetType === 'EQUIPMENT_LOAD');
+    const estimatedLoadKw = loads.reduce((sum, asset) => {
+      const metadata = asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {};
+      const hours = Math.min(24, Math.max(0, Number(metadata.dailyOperatingHours ?? 8)));
+      const localHour = facilityClock.hour + facilityClock.minute / 60;
+      const activity = 0.35 + 0.65 * Math.max(0, Math.sin((localHour - 6) / 12 * Math.PI));
+      return sum + Math.max(0, asset.capacityKw) * activity * (hours / 24);
+    }, 0);
+    const batteries = inventory.filter((asset) => asset.assetType === 'BATTERY_STORAGE');
+    const batteryEnergyKwh = batteries.reduce((sum, asset) => {
+      const metadata = asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {};
+      return sum + Math.max(0, Number(metadata.energyCapacityKwh || 0));
+    }, 0);
+    const batteryPowerKw = batteries.reduce((sum, asset) => sum + Math.max(0, asset.capacityKw), 0);
+    const batteryInitialSocPct = parsed.data.controls.batterySocPct ?? (batteries.length ? batteries.reduce((sum, asset) => sum + Number(asset.batteryChargePct || 0), 0) / batteries.length : null);
     const generated = telemetryProviders.SIMULATED.generate({
       facilityAreaSqm: facility.buildingAreaSqm,
       spike: parsed.data.spike,
+      estimatedLoadKw: facilitySchedule.open ? (loads.length ? estimatedLoadKw : null) : 0,
+      supply: inventory,
+      hour: facilityClock.hour,
+      dayOfYear: facilityClock.dayOfYear,
+      minute: facilityClock.minute,
+      solarMultiplier: parsed.data.controls.solarMultiplier,
+      daylightHoursOverride: parsed.data.controls.daylightHours,
+      extraLoadKw: (parsed.data.controls.lightingEnabled ? parsed.data.controls.lightingKw : 0) + (parsed.data.controls.hvacEnabled ? parsed.data.controls.hvacKw : 0),
+      generatorEnabled: parsed.data.controls.generatorEnabled,
+      batteryEnergyKwh,
+      batteryPowerKw,
+      batterySocPct: batteryInitialSocPct,
+      intervalHours: parsed.data.controls.intervalMinutes / 60,
     });
-    const baselineKw = Math.max(80, Math.round((facility.buildingAreaSqm / 2500) * 140));
+    const baselineKw = loads.length ? Math.max(10, estimatedLoadKw * 1.8) : Math.max(80, Math.round((facility.buildingAreaSqm / 2500) * 140));
     const anomaly = detectAnomaly(generated, baselineKw);
 
     const measurement = await prisma.energyMeasurement.create({
@@ -151,6 +218,7 @@ monitoringRouter.post(
         organizationId: req.tenant.organizationId,
         facilityId: facility.id,
         assetId: parsed.data.assetId ?? null,
+        recordedAt,
         ...generated,
         ...anomaly,
       },
@@ -161,33 +229,6 @@ monitoringRouter.post(
     });
 
     broadcastMeasurement(req.app, req.tenant.organizationId, measurement);
-    if (anomaly.isAnomaly) {
-      await createAlert({
-        organizationId: req.tenant.organizationId,
-        facilityId: facility.id,
-        assetId: parsed.data.assetId ?? null,
-        category: 'UNUSUAL_DEMAND',
-        severity: 'CRITICAL',
-        title: 'Unusual demand / telemetry anomaly',
-        message: anomaly.anomalyReason,
-        metadata: { measurementId: measurement.id, powerDemandKw: measurement.powerDemandKw },
-        createdById: req.auth.userId,
-        app: req.app,
-      });
-    } else if (typeof measurement.batterySocPct === 'number' && measurement.batterySocPct < 20) {
-      await createAlert({
-        organizationId: req.tenant.organizationId,
-        facilityId: facility.id,
-        assetId: parsed.data.assetId ?? null,
-        category: 'BATTERY_LOW_CHARGE',
-        severity: 'WARNING',
-        title: 'Battery low charge warning',
-        message: `Battery state of charge dropped to ${measurement.batterySocPct}%`,
-        metadata: { measurementId: measurement.id, batterySocPct: measurement.batterySocPct },
-        createdById: req.auth.userId,
-        app: req.app,
-      });
-    }
     res.status(201).json({ success: true, data: { measurement } });
   })
 );
@@ -197,26 +238,41 @@ monitoringRouter.get(
   asyncHandler(async (req, res) => {
     const facilityId = req.query.facilityId ? String(req.query.facilityId) : 'all';
     const assetId = req.query.assetId ? String(req.query.assetId) : 'all';
-    const range = ['1h', '24h', '7d'].includes(String(req.query.range))
+    const range = ['10m', '1h', '24h', '7d'].includes(String(req.query.range))
       ? String(req.query.range)
       : '24h';
 
     const now = Date.now();
-    const msBack = range === '1h' ? 3600_000 : range === '7d' ? 7 * 86400_000 : 86400_000;
+    const msBack = range === '10m' ? 600_000 : range === '1h' ? 3600_000 : range === '7d' ? 7 * 86400_000 : 86400_000;
     const since = new Date(now - msBack);
 
+    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
+    const isProvider = org?.kind === 'PROVIDER';
+    const facilities = await prisma.facility.findMany({
+      where: isProvider
+        ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
+        : { organizationId: req.tenant.organizationId },
+      select: { id: true, name: true, cityName: true, timeZone: true },
+      orderBy: { name: 'asc' },
+    });
+    const facilityIds = facilities.map((facility) => facility.id);
+    if (facilityId !== 'all' && !facilityIds.includes(facilityId)) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
+
     const where = {
-      organizationId: req.tenant.organizationId,
+      facilityId: { in: facilityId !== 'all' ? [facilityId] : facilityIds },
       dataSource: { not: 'SIMULATED' },
       recordedAt: { gte: since },
-      ...(facilityId !== 'all' ? { facilityId } : {}),
       ...(assetId !== 'all' ? { assetId } : {}),
     };
 
     const simulatedExcludedCountPromise = prisma.energyMeasurement.count({
       where: { ...where, dataSource: 'SIMULATED' },
     });
-    const [measurements, facilities, assets, simulatedExcludedCount] = await Promise.all([
+    const meterCounterPromise = prisma.energyMeasurement.aggregate({
+      where: { facilityId: { in: facilityId !== 'all' ? [facilityId] : facilityIds }, dataSource: 'MODELLED' },
+      _sum: { consumptionKwh: true },
+    });
+    const [measurements, assets, simulatedExcludedCount, meterCounter] = await Promise.all([
       prisma.energyMeasurement.findMany({
         where,
         orderBy: { recordedAt: 'asc' },
@@ -226,20 +282,15 @@ monitoringRouter.get(
           asset: { select: { id: true, name: true, status: true } },
         },
       }),
-      prisma.facility.findMany({
-        where: { organizationId: req.tenant.organizationId },
-        select: { id: true, name: true },
-        orderBy: { name: 'asc' },
-      }),
       prisma.energyAsset.findMany({
         where: {
-          organizationId: req.tenant.organizationId,
-          ...(facilityId !== 'all' ? { facilityId } : {}),
+          facilityId: { in: facilityId !== 'all' ? [facilityId] : facilityIds },
         },
         include: { facility: { select: { id: true, name: true } } },
         orderBy: { name: 'asc' },
       }),
       simulatedExcludedCountPromise,
+      meterCounterPromise,
     ]);
 
     const latest = measurements.at(-1) ?? null;
@@ -256,6 +307,9 @@ monitoringRouter.get(
       : 0;
     const totalGridImportKw = measurements.length
       ? measurements.reduce((sum, m) => sum + m.gridImportKw, 0) / measurements.length
+      : 0;
+    const totalGeneratorKw = measurements.length
+      ? measurements.reduce((sum, m) => sum + m.generatorKw, 0) / measurements.length
       : 0;
 
     const byFacility = new Map();
@@ -277,15 +331,18 @@ monitoringRouter.get(
       data: {
         facilities,
         assets,
+        workspaceKind: org?.kind ?? 'ORGANIZATION',
         live: {
           latest,
           totalConsumptionKwh,
           avgDemandKw,
           totalRenewableKw: Math.round(totalRenewableKw * 10) / 10,
           totalGridImportKw: Math.round(totalGridImportKw * 10) / 10,
+          totalGeneratorKw: Math.round(totalGeneratorKw * 10) / 10,
           hasSimulatedData: false,
           simulatedExcludedCount,
           measurementCount: measurements.length,
+          meterCounterKwh: Math.round(Number(meterCounter._sum.consumptionKwh || 0) * 1000) / 1000,
         },
         history: measurements.map((m) => ({
           id: m.id,
@@ -293,6 +350,7 @@ monitoringRouter.get(
           powerDemandKw: m.powerDemandKw,
           consumptionKwh: m.consumptionKwh,
           renewableKw: m.renewableKw,
+          generatorKw: m.generatorKw,
           gridImportKw: m.gridImportKw,
           gridExportKw: m.gridExportKw,
           batterySocPct: m.batterySocPct,

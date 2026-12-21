@@ -20,7 +20,10 @@ export const navSections = [
   ] },
 ];
 
-export const routeDetails = Object.fromEntries(navSections.flatMap((section) => section.items.map((item) => [item.path, { title: item.label, icon: item.icon }])));
+export const routeDetails = {
+  ...Object.fromEntries(navSections.flatMap((section) => section.items.map((item) => [item.path, { title: item.label, icon: item.icon }]))),
+  '/simulation-lab': { title: 'Simulation Lab', icon: 'monitoring' },
+};
 
 export const previewOrganizations = [
   { id: 'northstar', name: 'Northstar Group', facilities: ['Riverton Plant', 'East Distribution Center', 'North Campus'] },

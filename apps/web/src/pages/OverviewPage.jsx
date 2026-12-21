@@ -45,7 +45,7 @@ const WIDGET_META = {
   'kpi-efficiency-score': { title: 'Energy Efficiency Score', category: 'KPI' },
   'kpi-predicted-consumption': { title: 'Predicted Consumption', category: 'KPI' },
   'chart-consumption-trend': { title: 'Energy Consumption Trend', category: 'Chart' },
-  'chart-renewable-vs-grid': { title: 'Renewable vs Grid Energy', category: 'Chart' },
+  'chart-renewable-vs-grid': { title: 'Energy by Supply Source', category: 'Chart' },
   'chart-forecast-comparison': { title: 'Historical vs Predicted', category: 'Chart' },
   'chart-cost-trend': { title: 'Energy Cost Trends', category: 'Chart' },
   'chart-facility-comparison': { title: 'Facility Comparisons', category: 'Chart' },
@@ -123,6 +123,7 @@ export function OverviewPage({ onNotify }) {
   const [compareMode, setCompareMode] = useState(true);
   const [hiddenSeries, setHiddenSeries] = useState({});
   const [overview, setOverview] = useState(null);
+  const [modelEstimates, setModelEstimates] = useState({});
   const [widgets, setWidgets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -147,6 +148,12 @@ export function OverviewPage({ onNotify }) {
       ]);
       setOverview(overviewData);
       setWidgets(layoutData.widgets ?? []);
+      const estimateFacilities = (overviewData.facilities ?? []).filter((facility) => filters.facilityId === 'all' || facility.id === filters.facilityId).slice(0, 20);
+      const estimateResults = await Promise.allSettled(estimateFacilities.map(async (facility) => ({
+        facilityId: facility.id,
+        estimate: (await apiRequest(`/weather/facilities/${facility.id}/estimate`)).estimate,
+      })));
+      setModelEstimates(Object.fromEntries(estimateResults.filter((result) => result.status === 'fulfilled').map((result) => [result.value.facilityId, result.value.estimate])));
     } catch (cause) {
       setError(cause.message || 'Unable to load dashboard data.');
     } finally {
@@ -160,6 +167,8 @@ export function OverviewPage({ onNotify }) {
 
   const visibleWidgets = useMemo(() => widgets.filter((w) => w.visible), [widgets]);
   const hiddenWidgets = useMemo(() => widgets.filter((w) => !w.visible), [widgets]);
+  const selectedEstimate = filters.facilityId === 'all' ? Object.values(modelEstimates)[0] : modelEstimates[filters.facilityId];
+  const next24hEstimateKwh = selectedEstimate?.hourly?.reduce((total, point) => total + Number(point.demandKw || 0), 0);
 
   function handleDragEnd(event) {
     const { active, over } = event;
@@ -228,9 +237,9 @@ export function OverviewPage({ onNotify }) {
         return (
           <div className="widget-kpi">
             <div className="widget-kpi-value">
-              {kpis.totalConsumptionKwh.toLocaleString()} kWh
+              {overview.dataAvailable ? `${kpis.totalConsumptionKwh.toLocaleString()} kWh` : '—'}
             </div>
-              <span className="widget-kpi-sub">Measured telemetry in selected period</span>
+              <span className="widget-kpi-sub">{overview.meterDataAvailable ? 'Real meter readings in selected period' : overview.modelledDataAvailable ? 'Simulated from facility settings, schedule, and weather' : 'Waiting for a modelled sample or real meter'}</span>
           </div>
         );
       case 'kpi-current-demand':
@@ -246,7 +255,7 @@ export function OverviewPage({ onNotify }) {
             <div className="widget-kpi-value">
               {kpis.energyCostUsd == null ? '—' : `$${kpis.energyCostUsd.toLocaleString()}`}
             </div>
-              <span className="widget-kpi-sub">Measured kWh × configured tariff; blank if tariff is missing</span>
+              <span className="widget-kpi-sub">{overview.meterDataAvailable ? 'Measured kWh × configured tariff' : 'Estimated from modeled kWh and configured tariff'}</span>
           </div>
         );
       case 'kpi-renewable-share':
@@ -263,7 +272,7 @@ export function OverviewPage({ onNotify }) {
           <div className="widget-kpi">
             <div className="widget-kpi-value">{overview.dataAvailable ? `${kpis.gridDependencyPct}%` : '—'}</div>
             <span className="widget-kpi-sub">
-              Grid: {kpis.gridKwh.toLocaleString()} kWh
+              Grid: {kpis.gridKwh.toLocaleString()} kWh · Generator: {(kpis.generatorKwh ?? 0).toLocaleString()} kWh
             </span>
           </div>
         );
@@ -368,6 +377,13 @@ export function OverviewPage({ onNotify }) {
                   stackId="energy"
                   fill="#34d399"
                   hide={Boolean(hiddenSeries.batteryKwh)}
+                />
+                <Bar
+                  dataKey="generatorKwh"
+                  name="Generator (kWh)"
+                  stackId="energy"
+                  fill="#f59e0b"
+                  hide={Boolean(hiddenSeries.generatorKwh)}
                 />
                 <Bar
                   dataKey="gridKwh"
@@ -511,9 +527,7 @@ export function OverviewPage({ onNotify }) {
         </div>
       </div>
 
-      {!loading && overview && !overview.dataAvailable && <Card className="dashboard-filters-card"><p className="widget-kpi-sub">No telemetry is recorded for this selection and period yet. Values will appear after meters report readings.</p></Card>}
-      {!loading && overview?.simulatedExcludedCount > 0 && <Card className="dashboard-filters-card"><p className="widget-kpi-sub">{overview.simulatedExcludedCount} simulated readings were excluded from these metrics.</p></Card>}
-      {!loading && overview?.dataAvailable && <Card className="dashboard-filters-card"><p className="widget-kpi-sub"><strong>Where these numbers come from:</strong> consumption is summed from saved meter entries; current demand is the newest entry and peak is the highest entry in this date range. Solar/grid shares use the source fields on those entries. Cost uses the facility’s configured tariff and is blank if one is missing. Emissions use a fixed 0.41 kg CO₂ per grid kWh estimate. Manually entered readings are not device-verified.</p></Card>}
+      {!loading && selectedEstimate?.available && <Card className="dashboard-filters-card"><div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}><div><strong>Weather and facility estimate</strong><p className="widget-kpi-sub" style={{ margin: '5px 0 0' }}>Calculated from facility load details, operating schedule, live weather, installed assets, and provider/grid access. This is modeled usage, not a meter reading.</p></div><div style={{ display: 'flex', gap: 28 }}><div><small className="widget-kpi-sub">Estimated demand now</small><strong style={{ display: 'block' }}>{selectedEstimate.current?.scheduleOpen === false ? 'Closed now (outside facility hours)' : selectedEstimate.current?.demandKw == null ? '—' : `${selectedEstimate.current.demandKw.toFixed(1)} kW`}</strong></div><div><small className="widget-kpi-sub">Estimated next 24 hours</small><strong style={{ display: 'block' }}>{next24hEstimateKwh == null ? '—' : `${next24hEstimateKwh.toFixed(1)} kWh`}</strong></div></div></div></Card>}
 
       <Card className="dashboard-filters-card">
         <div className="dashboard-filters-grid">

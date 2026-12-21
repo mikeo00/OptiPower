@@ -4,6 +4,7 @@ import { enqueueJob, QUEUES, startRabbitConsumer } from './lib/jobQueue.js';
 import { executeForecastRun } from './services/forecastingEngine.js';
 import { executeOptimizationRun } from './services/optimizationEngine.js';
 import { executeReportJob } from './services/reportService.js';
+import { runFacilityMeterSimulation } from './services/facilityMeterSimulation.js';
 
 async function main() {
   logger.info('Starting OptiPower background worker');
@@ -62,9 +63,26 @@ async function main() {
   await runDueSchedules();
   const scheduleTimer = globalThis.setInterval(() => runDueSchedules().catch((err) => logger.error({ err }, 'Scheduled report scan failed')), 30_000);
 
+  let meterSimulationRunning = false;
+  async function runMeterSimulation() {
+    if (meterSimulationRunning) return;
+    meterSimulationRunning = true;
+    try {
+      const result = await runFacilityMeterSimulation();
+      if (result.created) logger.info(result, 'Created modeled facility meter samples');
+    } catch (err) {
+      logger.error({ err }, 'Modeled facility meter sampling failed');
+    } finally {
+      meterSimulationRunning = false;
+    }
+  }
+  await runMeterSimulation();
+  const meterSimulationTimer = globalThis.setInterval(runMeterSimulation, 60_000);
+
   async function shutdown(signal) {
     logger.info({ signal }, 'Shutting down worker');
     globalThis.clearInterval(scheduleTimer);
+    globalThis.clearInterval(meterSimulationTimer);
     await forecastingConsumer.channel.close().catch(() => {});
     await forecastingConsumer.conn.close().catch(() => {});
     await optimizationConsumer.channel.close().catch(() => {});

@@ -12,6 +12,7 @@ import {
 } from '../components/ui/index.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useLocale } from '../lib/LocaleContext.jsx';
 
 const TYPE_OPTIONS = [
   { value: 'HOSPITAL', label: 'Hospital' },
@@ -21,6 +22,26 @@ const TYPE_OPTIONS = [
   { value: 'FACTORY', label: 'Factory' },
   { value: 'INDUSTRIAL', label: 'Industrial' },
 ];
+
+const SCHEDULE_OPTIONS = [
+  { value: '24/7', label: '24 hours, every day' },
+  { value: 'Weekdays 08:00-17:00', label: 'Weekdays, 08:00–17:00 (bank / office)' },
+  { value: 'Daily 05:00-00:00', label: 'Daily, 05:00–00:00 (19 hours)' },
+  { value: 'Daily 06:00-23:00', label: 'Daily, 06:00–23:00 (17 hours)' },
+  { value: 'Daily 08:00-22:00', label: 'Daily, 08:00–22:00 (14 hours)' },
+  { value: 'CUSTOM', label: 'Enter another schedule' },
+];
+
+function translateScheduleLabel(value) {
+  return ({
+    '24/7': '24 ساعة يومياً، طوال الأسبوع',
+    'Weekdays 08:00-17:00': 'أيام الأسبوع، 08:00–17:00 (مصرف / مكتب)',
+    'Daily 05:00-00:00': 'يومياً، 05:00–00:00 (19 ساعة)',
+    'Daily 06:00-23:00': 'يومياً، 06:00–23:00 (17 ساعة)',
+    'Daily 08:00-22:00': 'يومياً، 08:00–22:00 (14 ساعة)',
+    CUSTOM: 'جدول مخصص',
+  })[value] ?? value;
+}
 
 const DEFAULT_ZONES = {
   totalRooms: 40,
@@ -39,6 +60,22 @@ const DEFAULT_ZONES = {
   lightingKw: 18,
   elevatorsKw: 24,
 };
+
+const POWER_FACTOR_ASSUMPTION = 0.9;
+function ampsToKw(amps, phase, voltage) {
+  const phaseFactor = phase === 'THREE_PHASE' ? Math.sqrt(3) : 1;
+  return (Math.max(0, Number(amps) || 0) * Math.max(1, Number(voltage) || 230) * phaseFactor * POWER_FACTOR_ASSUMPTION) / 1000;
+}
+function kwToAmps(kw, phase, voltage) {
+  const phaseFactor = phase === 'THREE_PHASE' ? Math.sqrt(3) : 1;
+  return Number(((Number(kw || 0) * 1000) / (Math.max(1, Number(voltage) || 230) * phaseFactor * POWER_FACTOR_ASSUMPTION)).toFixed(1));
+}
+function parseGridConnection(value = '') {
+  return {
+    supplyVoltageV: String(value).match(/([\d.]+)\s*V\b/i)?.[1] ?? '400',
+    supplyPhase: /single[- ]phase/i.test(value) ? 'SINGLE_PHASE' : 'THREE_PHASE',
+  };
+}
 
 function estimateZoneKw(type, z) {
   if (!z) return 0;
@@ -69,11 +106,17 @@ function estimateZoneKw(type, z) {
 const EMPTY_FORM = {
   name: '',
   address: '',
+  cityName: '',
+  locationQuery: '',
   facilityType: 'COMMERCIAL',
   buildingAreaSqm: '',
-  operatingSchedule: '',
-  energyTariff: '',
+  operatingSchedule: 'Weekdays 08:00-17:00',
+  schedulePreset: 'Weekdays 08:00-17:00',
+  customSchedule: '',
+  energyTariff: '$0.56/kWh (Lebanon private generator reference, Nov 2026)',
   gridConnection: '',
+  supplyPhase: 'THREE_PHASE',
+  supplyVoltageV: '400',
   timeZone: '',
   latitude: '',
   longitude: '',
@@ -88,6 +131,7 @@ function formatType(type) {
 }
 
 export function FacilitiesPage({ role, onNotify }) {
+  const { t, locale } = useLocale();
   const canManage = role === 'owner' || role === 'manager';
   const canDelete = role === 'owner';
 
@@ -108,6 +152,8 @@ export function FacilitiesPage({ role, onNotify }) {
   const [editingFacility, setEditingFacility] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [locationResults, setLocationResults] = useState([]);
+  const [searchingLocations, setSearchingLocations] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [assignTarget, setAssignTarget] = useState(null);
@@ -151,19 +197,26 @@ export function FacilitiesPage({ role, onNotify }) {
   function openCreateModal() {
     setEditingFacility(null);
     setForm(EMPTY_FORM);
+    setLocationResults([]);
     setFormOpen(true);
   }
 
   function openEditModal(facility) {
+    const connection = parseGridConnection(facility.gridConnection || '');
     setEditingFacility(facility);
     setForm({
       name: facility.name,
       address: facility.address || '',
+      cityName: facility.cityName || '',
+      locationQuery: facility.cityName || '',
       facilityType: facility.facilityType || 'COMMERCIAL',
       buildingAreaSqm: String(facility.buildingAreaSqm ?? 2500),
       operatingSchedule: facility.operatingSchedule || '24/7',
-      energyTariff: facility.energyTariff || 'Standard Commercial ($0.14/kWh)',
-      gridConnection: facility.gridConnection || '3-Phase 400V / 500 kVA',
+      schedulePreset: SCHEDULE_OPTIONS.some((item) => item.value === facility.operatingSchedule) ? facility.operatingSchedule : 'CUSTOM',
+      customSchedule: SCHEDULE_OPTIONS.some((item) => item.value === facility.operatingSchedule) ? '' : facility.operatingSchedule,
+      energyTariff: facility.energyTariff || '$0.56/kWh (Lebanon private generator reference, Nov 2026)',
+      gridConnection: facility.gridConnection || '',
+      ...connection,
       timeZone: facility.timeZone || 'UTC',
       latitude: facility.latitude != null ? String(facility.latitude) : '',
       longitude: facility.longitude != null ? String(facility.longitude) : '',
@@ -172,7 +225,28 @@ export function FacilitiesPage({ role, onNotify }) {
       useZoneCalculator: Boolean(facility.zones),
       zones: { ...DEFAULT_ZONES, ...(facility.zones || {}) },
     });
+    setLocationResults([]);
     setFormOpen(true);
+  }
+
+  async function searchCity() {
+    setSearchingLocations(true);
+    setError('');
+    try {
+      const result = await apiRequest(`/weather/locations?q=${encodeURIComponent(form.locationQuery)}`);
+      setLocationResults(result.locations ?? []);
+      if (!result.locations?.length) setError('No matching city found. Try a nearby larger town or city.');
+    } catch (cause) {
+      setError(cause.message || 'Unable to search cities right now.');
+    } finally {
+      setSearchingLocations(false);
+    }
+  }
+
+  function selectCity(location) {
+    const cityName = [location.name, location.admin1, location.country].filter(Boolean).join(', ');
+    setForm((current) => ({ ...current, cityName, locationQuery: cityName, latitude: String(location.latitude), longitude: String(location.longitude), timeZone: location.timeZone }));
+    setLocationResults([]);
   }
 
   async function saveFacility(event) {
@@ -180,14 +254,24 @@ export function FacilitiesPage({ role, onNotify }) {
     setSaving(true);
     setError('');
     try {
-      const { useZoneCalculator, ...restForm } = form;
+      if (!form.cityName || !form.locationQuery.trim() || form.latitude === '' || form.longitude === '') {
+        setError('Search for and select the facility city so its weather and time zone are known.');
+        setSaving(false);
+        return;
+      }
+      const { useZoneCalculator, schedulePreset, customSchedule, locationQuery, ...restForm } = form;
+      void locationQuery;
       const payload = {
         ...restForm,
+        operatingSchedule: schedulePreset === 'CUSTOM' ? customSchedule : schedulePreset,
         buildingAreaSqm: Number(form.buildingAreaSqm),
         latitude: form.latitude === '' ? null : Number(form.latitude),
         longitude: form.longitude === '' ? null : Number(form.longitude),
         providerId: form.providerId || null,
         providerTariffPlanId: form.providerTariffPlanId || null,
+        gridConnection: useZoneCalculator
+          ? `Estimated building demand ${kwToAmps(estimateZoneKw(form.facilityType, form.zones), form.supplyPhase, form.supplyVoltageV).toFixed(1)} A / ${form.supplyPhase === 'THREE_PHASE' ? 'three-phase' : 'single-phase'} / ${form.supplyVoltageV} V / approx. ${estimateZoneKw(form.facilityType, form.zones).toFixed(1)} kW`
+          : 'Building demand not configured',
         zones: useZoneCalculator ? form.zones : null,
       };
       if (editingFacility) {
@@ -259,6 +343,15 @@ export function FacilitiesPage({ role, onNotify }) {
       setSaving(false);
     }
   }
+
+  const facilityCity = String(form.cityName || '').split(',')[0].trim().toLocaleLowerCase();
+  const matchingProviders = providers.filter((provider) => {
+    const isListedForCity = facilityCity && provider.serviceCities?.some((city) => city.trim().toLocaleLowerCase() === facilityCity);
+    const isCurrentAssignment = editingFacility?.providerId === provider.id;
+    return Boolean(isListedForCity || isCurrentAssignment);
+  });
+  const facilityDemandKw = form.useZoneCalculator ? estimateZoneKw(form.facilityType, form.zones) : null;
+  const facilityDemandAmps = facilityDemandKw == null ? null : kwToAmps(facilityDemandKw, form.supplyPhase, form.supplyVoltageV);
 
   const tableColumns = [
     {
@@ -564,30 +657,39 @@ export function FacilitiesPage({ role, onNotify }) {
 
       <Modal
         open={formOpen}
-        title={editingFacility ? 'Edit facility' : 'Create facility'}
-        description="Configure facility metadata, operating schedule, tariff, and grid connection."
+        title={editingFacility ? t('Edit facility') : t('Create facility')}
+        description="Set the location and opening hours used for weather and time-based estimates, plus the facility's service details."
         onClose={() => setFormOpen(false)}
       >
         <form className="facility-modal-form" onSubmit={saveFacility}>
           <TextInput
-            label="Facility name"
+            label={locale === 'ar' ? 'اسم المنشأة' : 'Facility name'}
             required
             minLength={2}
             value={form.name}
             onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
           />
           <TextInput
-            label="Address"
+            label={locale === 'ar' ? 'العنوان' : 'Address'}
             required
             minLength={2}
             value={form.address}
             onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
           />
           <div className="facility-form-row">
+            <TextInput label={locale === 'ar' ? 'ابحث عن مدينة أو بلدة' : 'Find city / town'} required value={form.locationQuery} onChange={(e) => { setForm((f) => ({ ...f, locationQuery: e.target.value, cityName: '', latitude: '', longitude: '' })); setLocationResults([]); }} />
+            <Button type="button" variant="secondary" disabled={searchingLocations || form.locationQuery.trim().length < 2} onClick={searchCity}>{searchingLocations ? 'Searching…' : 'Find city'}</Button>
+          </div>
+          {locationResults.length > 0 && <div className="facility-location-results">{locationResults.map((location) => <button type="button" key={location.id} onClick={() => selectCity(location)}>{[location.name, location.admin1, location.country].filter(Boolean).join(', ')}<small>{location.timeZone}</small></button>)}</div>}
+          {form.cityName && <p className="widget-kpi-sub">Weather location selected: <strong>{form.cityName}</strong> · time zone {form.timeZone}</p>}
+          <div className="facility-form-row">
             <Select
-              label="Facility type"
+              label={t('Facility type')}
               value={form.facilityType}
-              onChange={(e) => setForm((f) => ({ ...f, facilityType: e.target.value }))}
+              onChange={(e) => {
+                const schedule = e.target.value === 'HOSPITAL' || e.target.value === 'CIVILIAN' ? '24/7' : e.target.value === 'HOTEL' ? 'Daily 05:00-00:00' : 'Weekdays 08:00-17:00';
+                setForm((f) => ({ ...f, facilityType: e.target.value, schedulePreset: schedule }));
+              }}
               options={TYPE_OPTIONS}
             />
             <TextInput
@@ -600,35 +702,32 @@ export function FacilitiesPage({ role, onNotify }) {
             />
           </div>
           <div className="facility-form-row">
+            <Select label={t('Operating hours')} value={form.schedulePreset} onChange={(e) => setForm((f) => ({ ...f, schedulePreset: e.target.value }))} options={SCHEDULE_OPTIONS.map((item) => ({ ...item, label: locale === 'ar' ? translateScheduleLabel(item.value) : item.label }))} />
             <TextInput
-              label="Operating schedule"
+              label={t('Time zone')}
               required
-              value={form.operatingSchedule}
-              onChange={(e) => setForm((f) => ({ ...f, operatingSchedule: e.target.value }))}
-            />
-            <TextInput
-              label="Time zone"
-              required
+              disabled
               value={form.timeZone}
               onChange={(e) => setForm((f) => ({ ...f, timeZone: e.target.value }))}
             />
           </div>
+          {form.schedulePreset === 'CUSTOM' && <TextInput label="Custom schedule (example: Daily 07:00-02:00 or Weekdays 08:30-16:30)" required value={form.customSchedule} onChange={(e) => setForm((f) => ({ ...f, customSchedule: e.target.value }))} />}
+          <p className="widget-kpi-sub">Hours affect the live demand estimate. Hospitals are usually 24/7; offices often use weekdays; hotels can use a long daily schedule. This is the building's operating window, not proof that every device runs continuously.</p>
           <TextInput
-            label="Energy tariff"
+            label={t('Energy tariff (Lebanon private generator reference)')}
             required
             value={form.energyTariff}
             onChange={(e) => setForm((f) => ({ ...f, energyTariff: e.target.value }))}
           />
-          <TextInput
-            label="Grid connection"
-            required
-            value={form.gridConnection}
-            onChange={(e) => setForm((f) => ({ ...f, gridConnection: e.target.value }))}
-          />
-          {providers.length > 0 && (
-            <div className="facility-form-row">
+          <p className="widget-kpi-sub">Default reference: $0.56/kWh, based on Lebanon's November 2026 metered private-generator tariff. This is an estimate input, not an EDL tariff or your provider's confirmed price. Update it from the actual bill when known.</p>
+          <div className="facility-form-row">
+            <Select label="Phase" value={form.supplyPhase} onChange={(e) => setForm((f) => ({ ...f, supplyPhase: e.target.value }))} options={[{ value: 'SINGLE_PHASE', label: 'Single phase' }, { value: 'THREE_PHASE', label: 'Three phase' }]} />
+            <TextInput label="Voltage (V)" type="number" min={1} step="1" value={form.supplyVoltageV} onChange={(e) => setForm((f) => ({ ...f, supplyVoltageV: e.target.value }))} />
+          </div>
+          <p className="widget-kpi-sub">Estimated building demand: {facilityDemandAmps == null ? 'not configured' : `about ${facilityDemandAmps.toLocaleString()} A (${facilityDemandKw.toFixed(1)} kW)`}. This is calculated from the room/zone entries below using your phase, voltage, and an assumed 0.9 power factor. The provider sets the contracted supply limit.</p>
+          <div className="facility-form-row">
               <Select
-                label="Electricity Provider Company (optional)"
+                label={`Provider${form.cityName ? ` serving ${form.cityName.split(',')[0]}` : ' (optional)'}`}
                 value={form.providerId}
                 onChange={(e) => {
                   const pId = e.target.value;
@@ -638,11 +737,11 @@ export function FacilitiesPage({ role, onNotify }) {
                 }}
                 options={[
                   { value: '', label: 'Self-managed / No linked provider' },
-                  ...providers.map((p) => ({ value: p.id, label: p.name })),
+                  ...matchingProviders.map((p) => ({ value: p.id, label: `${p.name}${p.serviceCities?.some((city) => city.trim().toLocaleLowerCase() === facilityCity) ? '' : ' · current assignment outside coverage'}` })),
                 ]}
               />
               <Select
-                label="Provider Tariff Plan"
+                label={t('Provider Tariff Plan')}
                 value={form.providerTariffPlanId}
                 disabled={!form.providerId}
                 onChange={(e) => setForm((f) => ({ ...f, providerTariffPlanId: e.target.value }))}
@@ -650,17 +749,18 @@ export function FacilitiesPage({ role, onNotify }) {
                   { value: '', label: 'Select tariff plan…' },
                   ...(providers.find((p) => p.id === form.providerId)?.tariffPlans ?? []).map((tp) => ({
                     value: tp.id,
-                    label: `${tp.name} ($${tp.offPeakRate}/$${tp.shoulderRate}/$${tp.peakRate})`,
+                    label: `${tp.name} · ${tp.maxGridCapacityAmps ? `${tp.maxGridCapacityAmps} A` : `${tp.maxGridCapacityKw} kW`} ($${tp.offPeakRate}/$${tp.shoulderRate}/$${tp.peakRate})`,
                   })),
                 ]}
               />
               {form.providerId && (
                 <small style={{ gridColumn: '1 / -1', color: 'var(--muted)', fontSize: 11 }}>
-                  Selecting a provider submits a connection request. Provider rates and grid capacity activate once the provider accepts.
+                  {locale === 'ar' ? 'اختيار المزوّد يرسل طلب اتصال. تُفعّل التعرفة والسعة بعد موافقة المزوّد.' : 'Selecting a provider submits a connection request. Provider rates and grid capacity activate once the provider accepts.'}
                 </small>
               )}
-            </div>
-          )}
+          </div>
+          {facilityCity && matchingProviders.length === 0 && <p className="widget-kpi-sub">No provider has listed service in {form.cityName.split(',')[0]}. Ask a provider to add this city in its service coverage settings.</p>}
+          {!facilityCity && <p className="widget-kpi-sub">Select the facility city above to find providers that serve it.</p>}
           <div style={{ border: '1px solid #e4ebe2', borderRadius: 10, padding: 12, background: '#fafcfa', display: 'grid', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 700 }}>
@@ -679,29 +779,29 @@ export function FacilitiesPage({ role, onNotify }) {
               <div className="facility-form-row">
                 <TextInput label="Total patient rooms" type="number" min={0} value={form.zones.totalRooms} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, totalRooms: Number(e.target.value) } }))} />
                 <TextInput label="Operating rooms (OR)" type="number" min={0} value={form.zones.operatingRooms} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, operatingRooms: Number(e.target.value) } }))} />
-                <TextInput label="kW per room" type="number" step="0.1" min={0} value={form.zones.kwPerRoom} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerRoom: Number(e.target.value) } }))} />
-                <TextInput label="kW per operating room" type="number" step="0.5" min={0} value={form.zones.kwPerOperatingRoom} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerOperatingRoom: Number(e.target.value) } }))} />
-                <TextInput label="ICU & imaging (kW)" type="number" min={0} value={form.zones.icuEquipmentKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, icuEquipmentKw: Number(e.target.value) } }))} />
-                <TextInput label="HVAC & sterilization (kW)" type="number" min={0} value={form.zones.hvacKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, hvacKw: Number(e.target.value) } }))} />
+                <TextInput label="Amps per room (approx.)" type="number" step="0.1" min={0} value={kwToAmps(form.zones.kwPerRoom, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerRoom: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="Amps per operating room (approx.)" type="number" step="0.1" min={0} value={kwToAmps(form.zones.kwPerOperatingRoom, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerOperatingRoom: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="ICU & imaging (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.icuEquipmentKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, icuEquipmentKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="HVAC & sterilization (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.hvacKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, hvacKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
               </div>
             )}
             {form.useZoneCalculator && form.facilityType === 'HOTEL' && (
               <div className="facility-form-row">
                 <TextInput label="Guest rooms" type="number" min={0} value={form.zones.guestRooms} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, guestRooms: Number(e.target.value) } }))} />
                 <TextInput label="Occupancy (%)" type="number" min={0} max={100} value={form.zones.occupancyPct} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, occupancyPct: Number(e.target.value) } }))} />
-                <TextInput label="kW per occupied room" type="number" step="0.1" min={0} value={form.zones.kwPerRoom} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerRoom: Number(e.target.value) } }))} />
-                <TextInput label="Kitchen & dining (kW)" type="number" min={0} value={form.zones.kitchenKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kitchenKw: Number(e.target.value) } }))} />
-                <TextInput label="Lounge & lobby (kW)" type="number" min={0} value={form.zones.loungeKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, loungeKw: Number(e.target.value) } }))} />
-                <TextInput label="Laundry & chillers (kW)" type="number" min={0} value={form.zones.laundryChillerKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, laundryChillerKw: Number(e.target.value) } }))} />
+                <TextInput label="Amps per occupied room (approx.)" type="number" step="0.1" min={0} value={kwToAmps(form.zones.kwPerRoom, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerRoom: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="Kitchen & dining (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.kitchenKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kitchenKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="Lounge & lobby (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.loungeKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, loungeKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="Laundry & chillers (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.laundryChillerKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, laundryChillerKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
               </div>
             )}
             {form.useZoneCalculator && form.facilityType !== 'HOSPITAL' && form.facilityType !== 'HOTEL' && (
               <div className="facility-form-row">
                 <TextInput label="Units / floors / bays" type="number" min={0} value={form.zones.unitsOrFloors} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, unitsOrFloors: Number(e.target.value) } }))} />
-                <TextInput label="kW per unit/floor" type="number" step="0.1" min={0} value={form.zones.kwPerUnit} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerUnit: Number(e.target.value) } }))} />
-                <TextInput label="Lighting (kW)" type="number" min={0} value={form.zones.lightingKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, lightingKw: Number(e.target.value) } }))} />
-                <TextInput label="Elevators / equipment (kW)" type="number" min={0} value={form.zones.elevatorsKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, elevatorsKw: Number(e.target.value) } }))} />
-                <TextInput label="HVAC / cooling (kW)" type="number" min={0} value={form.zones.hvacKw} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, hvacKw: Number(e.target.value) } }))} />
+                <TextInput label="Amps per unit/floor (approx.)" type="number" step="0.1" min={0} value={kwToAmps(form.zones.kwPerUnit, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, kwPerUnit: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="Lighting (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.lightingKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, lightingKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="Elevators / equipment (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.elevatorsKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, elevatorsKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
+                <TextInput label="HVAC / cooling (A, approx.)" type="number" min={0} value={kwToAmps(form.zones.hvacKw, form.supplyPhase, form.supplyVoltageV)} onChange={(e) => setForm((f) => ({ ...f, zones: { ...f.zones, hvacKw: ampsToKw(e.target.value, f.supplyPhase, f.supplyVoltageV) } }))} />
               </div>
             )}
           </div>
