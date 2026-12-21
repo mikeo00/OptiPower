@@ -158,7 +158,10 @@ forecastingRouter.post(
     const run = await prisma.forecastRun.findFirst({
       where: {
         id: req.params.runId,
-        organizationId: req.tenant.organizationId,
+        OR: [
+          { organizationId: req.tenant.organizationId },
+          { facility: { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' } },
+        ],
       },
       include: { points: { orderBy: { targetAt: 'asc' } } },
     });

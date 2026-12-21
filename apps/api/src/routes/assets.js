@@ -21,7 +21,7 @@ const ASSET_TYPES = [
 
 const ASSET_STATUSES = ['ONLINE', 'OFFLINE', 'WARNING', 'FAULT', 'STANDBY'];
 
-const assetBodySchema = z.object({
+const assetBaseSchema = z.object({
   facilityId: z.string().min(1),
   name: z.string().trim().min(2).max(120),
   assetType: z.enum(ASSET_TYPES),
@@ -32,7 +32,9 @@ const assetBodySchema = z.object({
   currentPowerKw: z.coerce.number().min(-1_000_000).max(1_000_000).optional().default(0),
   batteryChargePct: z.coerce.number().min(0).max(100).nullable().optional(),
   metadata: z.record(z.any()).nullable().optional(),
-}).refine((data) => data.assetType !== 'SOLAR_PANELS' || (data.panelCount != null && data.panelRatingKw != null), {
+});
+
+const assetBodySchema = assetBaseSchema.refine((data) => data.assetType !== 'SOLAR_PANELS' || (data.panelCount != null && data.panelRatingKw != null), {
   message: 'Solar panels need a panel count and module rating',
   path: ['panelCount'],
 });
@@ -228,7 +230,7 @@ assetsRouter.patch(
   requireCsrf,
   requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
   asyncHandler(async (req, res) => {
-    const parsed = assetBodySchema.partial().safeParse(req.body);
+    const parsed = assetBaseSchema.partial().safeParse(req.body);
     if (!parsed.success) throw httpError(400, 'INVALID_ASSET', 'Provide valid asset update fields');
 
     const existing = await prisma.energyAsset.findFirst({

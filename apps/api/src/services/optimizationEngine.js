@@ -285,12 +285,17 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       const maxEnergyKwh = (inputs.maxBatterySocPct / 100) * batteryEnergyKwh;
 
       const isPeak = isHourInPeak(hour, inputs.peakStartHour, inputs.peakEndHour);
-      const wantsDischarge = run.objective === 'MAXIMIZE_RENEWABLES'
-        ? netDemandBeforeDispatch > 0
-        : run.objective === 'MINIMIZE_COST'
-          ? tariffRatesKnown && rate > inputs.offPeakRate * 1.1
-          : (isPeak && run.objective === 'BALANCED') ||
-            (run.objective === 'PEAK_SHAVING' && netDemandBeforeDispatch > peakTargetKw);
+      const gridAndGenCapKw = gridImportLimitKw + (inputs.allowGenerator ? generatorMaxKw : 0);
+      const wouldHaveUnserved = netDemandBeforeDispatch > gridAndGenCapKw + 0.01;
+      const arbitrageProfitable = tariffRatesKnown && inputs.peakRate > inputs.offPeakRate / 0.81;
+      const wantsDischarge = wouldHaveUnserved || (
+        run.objective === 'MAXIMIZE_RENEWABLES'
+          ? netDemandBeforeDispatch > 0
+          : run.objective === 'MINIMIZE_COST'
+            ? (tariffRatesKnown ? rate > inputs.offPeakRate * 1.1 : isPeak)
+            : (isPeak && run.objective === 'BALANCED') ||
+              (run.objective === 'PEAK_SHAVING' && netDemandBeforeDispatch > peakTargetKw)
+      );
 
       if (excessSolarKw > 0 && currentEnergyKwh < maxEnergyKwh) {
         // Charge from excess solar first
@@ -301,9 +306,10 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
         );
         batteryActionKw = round2(maxChargePossible);
       } else if (
-        tariffRatesKnown && rate <= inputs.offPeakRate * 1.1 &&
+        arbitrageProfitable && rate <= inputs.offPeakRate * 1.1 &&
         currentEnergyKwh < Math.min(maxEnergyKwh, minEnergyKwh + plannedPeakDischargeKwh / 0.9) &&
-        run.objective !== 'MAXIMIZE_RENEWABLES'
+        run.objective !== 'MAXIMIZE_RENEWABLES' &&
+        !wouldHaveUnserved
       ) {
         // Off-peak grid arbitrage charging, capped to planned peak discharge need
         const targetCapKwh = Math.min(maxEnergyKwh, minEnergyKwh + plannedPeakDischargeKwh / 0.9);
