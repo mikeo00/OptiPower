@@ -24,6 +24,21 @@ import { useSocketEvents } from '../lib/live.js';
 
 const STATUS_TONE = { QUEUED: 'neutral', RUNNING: 'warning', COMPLETED: 'success', FAILED: 'danger' };
 
+const SUMMARY_LABELS = {
+  measurementCount: 'Saved measurements',
+  totalConsumptionKwh: 'Total consumption (kWh)',
+  totalCostUsd: 'Total cost (USD)',
+  totalRenewableKwh: 'Solar energy (kWh)',
+  totalCarbonKg: 'Carbon emissions (kg)',
+  facilitiesCompared: 'Facilities compared',
+  totalRuns: 'Forecast runs',
+  totalForecastedKwh: 'Forecast energy (kWh)',
+  totalForecastedCostUsd: 'Forecast cost (USD)',
+  totalScenarios: 'Scenarios',
+  totalEstimatedSavingsUsd: 'Estimated savings (USD)',
+  avgPeakReductionKw: 'Average peak reduction (kW)',
+};
+
 export function ReportsPage({ role, onNotify }) {
   const canDeleteSchedule = role === 'owner' || role === 'manager';
 
@@ -258,7 +273,7 @@ export function ReportsPage({ role, onNotify }) {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
               {Object.entries(activeReport.summary).map(([key, value]) => (
                 <Card key={key} style={{ padding: 14 }}>
-                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>{key}</span>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>{SUMMARY_LABELS[key] ?? key}</span>
                   <h2 style={{ margin: '6px 0 0', fontSize: 20 }}>{String(value ?? 'N/A')}</h2>
                 </Card>
               ))}

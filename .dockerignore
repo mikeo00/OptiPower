@@ -5,6 +5,9 @@ dist
 .git
 .env
 **/.env
+.env.*
+**/.env.*
 coverage
 **/coverage
 *.log
+backups

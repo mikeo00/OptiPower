@@ -40,7 +40,6 @@ export async function createAlert({
       to: emailRecipient,
       subject: `[OptiPower ${severity}] ${title}`,
       text: `${message}\n\nCategory: ${category}\nFacility: ${alert.facility?.name ?? 'Organization-wide'}`,
-      metadata: { alertId: alert.id, organizationId, category, severity },
     });
 
     alert = await prisma.alert.update({

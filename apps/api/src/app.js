@@ -6,6 +6,7 @@ import pinoHttp from 'pino-http';
 import { rateLimit } from 'express-rate-limit';
 import swaggerUi from 'swagger-ui-express';
 import { env } from './config/env.js';
+import { errorBody } from './lib/http.js';
 import { logger } from './lib/logger.js';
 import { healthRouter } from './routes/health.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
@@ -23,6 +24,7 @@ import { supportRouter } from './routes/support.js';
 import { auditLogsRouter } from './routes/auditLogs.js';
 import { providersRouter } from './routes/providers.js';
 import { weatherRouter } from './routes/weather.js';
+import { contactRouter } from './routes/contact.js';
 import { openApiSpec } from './docs/openapi.js';
 import { registerLocalJobHandler } from './lib/jobQueue.js';
 import { JOB_HANDLERS } from './services/jobs.js';
@@ -41,7 +43,7 @@ app.use('/api/v1', rateLimit({
   max: env.NODE_ENV === 'test' ? 10_000 : 300,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many requests, please try again shortly.' } },
+  message: errorBody(429, 'RATE_LIMITED', 'Too many requests, please try again shortly.'),
 }));
 app.use(pinoHttp({
   logger,
@@ -68,5 +70,6 @@ app.use('/api/v1/support', supportRouter);
 app.use('/api/v1/audit-logs', auditLogsRouter);
 app.use('/api/v1/providers', providersRouter);
 app.use('/api/v1/weather', weatherRouter);
+app.use('/api/v1/contact', contactRouter);
 app.use(notFoundHandler);
 app.use(errorHandler);

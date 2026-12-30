@@ -12,6 +12,7 @@ import {
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
 import { round1 } from '../lib/format.js';
+import { usePolling } from '../lib/live.js';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
 const PROVIDER_SOURCE_OPTIONS = [
@@ -84,8 +85,10 @@ export function ProviderPage({ role, onNotify }) {
   });
 
   // Saving one form must not throw away unsaved edits in the other, so each save names the form to refresh.
+  // 'none' is the quiet background refresh: it leaves the forms and any message on screen alone.
   const loadProvider = useCallback(async (refreshForm) => {
-    setError('');
+    const quiet = refreshForm === 'none';
+    if (!quiet) setError('');
     try {
       const res = await apiRequest('/providers/dashboard');
       setData(res);
@@ -107,7 +110,7 @@ export function ProviderPage({ role, onNotify }) {
       })));
       setWeatherEstimates(Object.fromEntries(estimateResults.filter((result) => result.status === 'fulfilled').map((result) => [result.value.facilityId, result.value.estimate])));
     } catch (cause) {
-      setError(cause.message || 'Unable to load provider dashboard.');
+      if (!quiet) setError(cause.message || 'Unable to load provider dashboard.');
     } finally {
       setLoading(false);
     }
@@ -173,6 +176,7 @@ export function ProviderPage({ role, onNotify }) {
   useEffect(() => {
     loadProvider('all');
   }, [loadProvider]);
+  usePolling(() => loadProvider('none'), 60_000);
 
   async function createPlan(event) {
     event.preventDefault();

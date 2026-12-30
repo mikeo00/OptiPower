@@ -232,7 +232,6 @@ export async function executeReportJob(reportId, { app, recipientEmail } = {}) {
           ...Object.entries(summary).map(([key, value]) => `${key}: ${value ?? 'N/A'}`),
           `Open it at ${env.WEB_ORIGIN}/reports`,
         ].join('\n'),
-        metadata: { reportId: updated.id },
       });
       if (delivery.status !== 'SENT') logger.warn({ reportId: updated.id, ...delivery }, 'Scheduled report email was not sent');
     }

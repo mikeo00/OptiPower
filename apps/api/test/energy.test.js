@@ -285,8 +285,13 @@ test('optimizer: a provider scenario counts the customer\'s own assets', async (
       organizationId: provider.id, facilityId: site.id, name: 'Run', objective: 'BALANCED',
       inputs: { optimizerActorKind: 'PROVIDER', allowGenerator: true, minBatterySocPct: 15, maxBatterySocPct: 95, peakStartHour: 16, peakEndHour: 21 },
     } });
-    const { status, assumptions } = await executeOptimizationRun(id);
+    const { status, assumptions, schedule } = await executeOptimizationRun(id);
     assert.equal(status, 'COMPLETED');
+    for (const hour of schedule) {
+      const providerKw = hour.optimizedGridKw + hour.generatorKw + Math.max(0, -hour.batteryActionKw);
+      const ownKw = assets.reduce((sum, asset) => sum + (asset.metadata && !asset.metadata.energyCapacityKwh ? 0 : asset.capacityKw), 0);
+      assert.ok(providerKw <= 30 + ownKw + 0.01, `hour ${hour.hour} delivers ${providerKw} kW`);
+    }
     await prisma.facility.delete({ where: { id: site.id } });
     return assumptions;
   };
@@ -294,6 +299,14 @@ test('optimizer: a provider scenario counts the customer\'s own assets', async (
   assert.equal((await run([generator(40)])).baselineUnservedKwh, 0, 'the customer generator covers the rest');
   assert.equal((await run([grid(5)])).gridImportLimitKw, 35, 'the plan does not limit the customer\'s own connection');
   assert.equal((await run([{ ...battery(10, 0, null), metadata: {} }])).baselineUnservedKwh, 480, 'an incomplete customer battery is ignored');
+
+  await prisma.organization.update({ where: { id: provider.id }, data: { supplyAssets: [
+    { name: 'Feeder', ...grid(1000) }, { name: 'Generator', ...generator(1000) }, { name: 'Battery', ...battery(1000, 5000, 90) },
+  ] } });
+  const all = await run([]);
+  assert.equal(all.baselineUnservedKwh, 480, 'provider grid and generator together stay within the plan');
+  assert.equal(all.optimizedUnservedKwh, 480, 'and so does the provider battery');
+  assert.equal((await run([generator(40)])).optimizedUnservedKwh, 0, 'the customer generator is never limited by the plan');
 });
 
 after(async () => {

@@ -65,7 +65,20 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       facilityServiceLimitKw(run.facility.gridConnection),
     ));
 
+    // One contracted limit covers everything the provider delivers: solar, battery, generator and grid.
+    const providerLimitKw = isProviderRun
+      ? Math.min(Number(plan?.maxGridCapacityKw || 0) || Infinity, facilityServiceLimitKw(run.facility.gridConnection))
+      : Infinity;
+    const customerBatteryKw = totalCapacityKw(activeAssets(customerAssets, 'BATTERY_STORAGE'));
+    const customerGeneratorKw = totalCapacityKw(activeGenerators(customerAssets));
+    // Each source uses the customer's own share first; only the rest counts against the provider limit.
+    const withinLimit = (kw, customerKw, leftKw) => Math.min(kw, customerKw + leftKw);
+    const limitAfter = (leftKw, usedKw, customerKw) => leftKw - Math.max(0, usedKw - customerKw);
+
     const solarCapacityKw = totalCapacityKw(activeAssets(assets, 'SOLAR_PANELS'));
+    const providerSolarShare = isProviderRun && solarCapacityKw > 0
+      ? 1 - totalCapacityKw(activeAssets(customerAssets, 'SOLAR_PANELS')) / solarCapacityKw
+      : 0;
     const batteries = activeAssets(assets, 'BATTERY_STORAGE');
     const installedBatteryPowerKw = totalCapacityKw(batteries);
     const batteryModelComplete = batteries.length > 0 && batteries.every((asset) =>
@@ -226,12 +239,16 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
 
       // The configured amp limit is not proof of a grid source. Import is
       // available only when an online grid asset is present.
-      const baseGenKw = round2(
-        inputs.allowGenerator && generatorMaxKw > 0
-          ? Math.min(generatorMaxKw, Math.max(0, netDemandBeforeDispatch - gridImportLimitKw))
-          : 0
-      );
-      const baseGridKw = round2(Math.min(gridImportLimitKw, Math.max(0, netDemandBeforeDispatch - baseGenKw)));
+      // Recorded solar was already delivered within the limit, so it only uses part of it up.
+      const leftAfterSolarKw = Math.max(0, providerLimitKw - solarKw * providerSolarShare);
+      const gridCapKw = (leftKw) => withinLimit(gridImportLimitKw, customerGridKw, leftKw);
+      const generatorCapKw = (leftKw) => inputs.allowGenerator ? withinLimit(generatorMaxKw, customerGeneratorKw, leftKw) : 0;
+      const hourGridCapKw = gridCapKw(leftAfterSolarKw);
+      const baseGridKw = round2(Math.min(hourGridCapKw, netDemandBeforeDispatch));
+      const baseGenKw = round2(Math.min(
+        generatorCapKw(limitAfter(leftAfterSolarKw, baseGridKw, customerGridKw)),
+        Math.max(0, netDemandBeforeDispatch - baseGridKw)
+      ));
       const baseUnservedKw = round2(Math.max(0, netDemandBeforeDispatch - baseGenKw - baseGridKw));
       const baseCostKnown = (baseGridKw === 0 || tariffRatesKnown) && (baseGenKw === 0 || generatorCostKnown);
       const baseCost = baseCostKnown
@@ -248,7 +265,8 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       const maxEnergyKwh = (inputs.maxBatterySocPct / 100) * batteryEnergyKwh;
 
       const isPeak = isHourInPeak(hour, inputs.peakStartHour, inputs.peakEndHour);
-      const gridAndGenCapKw = gridImportLimitKw + (inputs.allowGenerator ? generatorMaxKw : 0);
+      const hourPeakTargetKw = Math.min(peakTargetKw, hourGridCapKw);
+      const gridAndGenCapKw = hourGridCapKw + generatorCapKw(limitAfter(leftAfterSolarKw, hourGridCapKw, customerGridKw));
       const wouldHaveUnserved = netDemandBeforeDispatch > gridAndGenCapKw + 0.01;
       const arbitrageProfitable = tariffRatesKnown && inputs.peakRate > inputs.offPeakRate / 0.81;
       const wantsDischarge = wouldHaveUnserved || (
@@ -257,7 +275,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
           : run.objective === 'MINIMIZE_COST'
             ? (tariffRatesKnown ? rate > inputs.offPeakRate * 1.1 : isPeak)
             : (isPeak && run.objective === 'BALANCED') ||
-              (run.objective === 'PEAK_SHAVING' && netDemandBeforeDispatch > peakTargetKw)
+              (run.objective === 'PEAK_SHAVING' && netDemandBeforeDispatch > hourPeakTargetKw)
       );
 
       if (excessSolarKw > 0 && currentEnergyKwh < maxEnergyKwh) {
@@ -276,7 +294,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       ) {
         // Off-peak grid arbitrage charging, capped to planned peak discharge need
         const targetCapKwh = Math.min(maxEnergyKwh, minEnergyKwh + plannedPeakDischargeKwh / 0.9);
-        const gridHeadroom = Math.max(0, peakTargetKw - netDemandBeforeDispatch);
+        const gridHeadroom = Math.max(0, hourPeakTargetKw - netDemandBeforeDispatch);
         const maxChargePossible = Math.min(
           batteryPowerKw,
           gridHeadroom,
@@ -285,11 +303,11 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
         batteryActionKw = round2(Math.max(0, maxChargePossible));
       } else if (wantsDischarge && currentEnergyKwh > minEnergyKwh && netDemandBeforeDispatch > 0) {
         const neededKw =
-          netDemandBeforeDispatch > peakTargetKw
-            ? Math.max(netDemandBeforeDispatch - peakTargetKw, netDemandBeforeDispatch * 0.45)
+          netDemandBeforeDispatch > hourPeakTargetKw
+            ? Math.max(netDemandBeforeDispatch - hourPeakTargetKw, netDemandBeforeDispatch * 0.45)
             : netDemandBeforeDispatch * 0.65;
         const maxDischargePossible = Math.max(0, Math.min(
-          batteryDischargeLimitKw,
+          withinLimit(batteryDischargeLimitKw, customerBatteryKw, leftAfterSolarKw),
           neededKw,
           (currentEnergyKwh - minEnergyKwh) * 0.9
         ));
@@ -305,24 +323,24 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
 
       const remainingLoadKw = Math.max(0, netDemandBeforeDispatch + batteryActionKw);
       let optGenKw = 0;
-      let optGridKw = remainingLoadKw;
+      let optGridKw;
+      const leftKw = limitAfter(leftAfterSolarKw, Math.max(0, -batteryActionKw), customerBatteryKw);
 
       const shouldRunGenForPrice =
         tariffRatesKnown && generatorCostKnown && inputs.allowGenerator && generatorMaxKw > 0 && rate > generatorCostPerKwh;
       const shouldRunGenForCap =
-        inputs.allowGenerator && generatorMaxKw > 0 && remainingLoadKw > gridImportLimitKw;
+        inputs.allowGenerator && generatorMaxKw > 0 && remainingLoadKw > gridCapKw(leftKw);
 
-      if (shouldRunGenForCap) {
-        optGenKw = round2(Math.min(generatorMaxKw, remainingLoadKw - gridImportLimitKw));
-        optGridKw = round2(Math.min(gridImportLimitKw, Math.max(0, remainingLoadKw - optGenKw)));
-        generatorHours += 1;
-      } else if (shouldRunGenForPrice && remainingLoadKw > 0) {
-        optGenKw = round2(Math.min(generatorMaxKw, remainingLoadKw));
-        optGridKw = round2(Math.min(gridImportLimitKw, Math.max(0, remainingLoadKw - optGenKw)));
-        generatorHours += 1;
+      if (shouldRunGenForPrice && !shouldRunGenForCap && remainingLoadKw > 0) {
+        optGenKw = round2(Math.min(generatorCapKw(leftKw), remainingLoadKw));
+        optGridKw = round2(Math.min(gridCapKw(limitAfter(leftKw, optGenKw, customerGeneratorKw)), Math.max(0, remainingLoadKw - optGenKw)));
       } else {
-        optGridKw = round2(Math.min(gridImportLimitKw, remainingLoadKw));
+        optGridKw = round2(Math.min(gridCapKw(leftKw), remainingLoadKw));
+        if (shouldRunGenForCap) {
+          optGenKw = round2(Math.min(generatorCapKw(limitAfter(leftKw, optGridKw, customerGridKw)), remainingLoadKw - optGridKw));
+        }
       }
+      if (optGenKw > 0) generatorHours += 1;
       if (optGenKw > baseGenKw + 0.01) generatorSubstitution = true;
 
       const optCostKnown = (optGridKw === 0 || tariffRatesKnown) && (optGenKw === 0 || generatorCostKnown);
@@ -358,9 +376,10 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       });
     }
 
-    // Energy taken from the battery and not put back must be bought later, so it is not a saving.
-    const batteryDepletionKwh = Math.max(0, initialSocPct - socPct) / 100 * batteryEnergyKwh;
-    if (tariffRatesKnown && gridAssets.length) optimizedCostUsd += batteryDepletionKwh / 0.9 * inputs.offPeakRate;
+    // Energy taken from the battery must be bought back later, and energy left in it does not have to be.
+    const batteryUsedKwh = (initialSocPct - socPct) / 100 * batteryEnergyKwh;
+    const batteryDepletionKwh = Math.max(0, batteryUsedKwh);
+    if (tariffRatesKnown && gridAssets.length) optimizedCostUsd += batteryUsedKwh / 0.9 * inputs.offPeakRate;
     baselineCostUsd = costEstimateAvailable ? round2(baselineCostUsd) : null;
     optimizedCostUsd = costEstimateAvailable ? round2(optimizedCostUsd) : null;
     const estimatedSavingsUsd = costEstimateAvailable ? round2(Math.max(0, baselineCostUsd - optimizedCostUsd)) : null;
@@ -495,6 +514,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
             generatorMaxKw,
             gridAvailable: gridAssets.length > 0,
             gridImportLimitKw,
+            providerLimitKw: Number.isFinite(providerLimitKw) ? providerLimitKw : null,
             batteryDepletionKwh: round2(batteryDepletionKwh),
             baselineUnservedKwh: round2(baselineUnservedKwh),
             optimizedUnservedKwh: round2(optimizedUnservedKwh),

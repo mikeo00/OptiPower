@@ -406,3 +406,4 @@ html[dir="rtl"] .sidebar-close-button{right:auto;left:8px}
 @keyframes drawer-in-rtl{from{transform:translateX(16px);opacity:.6}to{transform:translateX(0);opacity:1}}
 @media(max-width:1150px){html[dir="rtl"] .app-main{margin-right:224px}}
 @media(max-width:860px){html[dir="rtl"] .sidebar.desktop-sidebar{display:none}html[dir="rtl"] .app-main{margin-right:0}}
+html[dir="rtl"] :is(.recharts-wrapper,.react-flow){direction:ltr}html[dir="rtl"] .flow-node{direction:rtl}

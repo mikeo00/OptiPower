@@ -85,7 +85,7 @@ export function getFacilityScheduleState(schedule, date, timeZone) {
   return { open: allowedDay && openNow, hoursPerDay: duration };
 }
 
-function loadPower(facility, assets, weatherPoint, date) {
+export function loadPower(facility, assets, weatherPoint, date) {
   // Homes and hospitals keep essential loads running outside business hours.
   const schedule = ['CIVILIAN', 'HOSPITAL'].includes(facility.facilityType)
     ? { open: true, hoursPerDay: 24 }
@@ -156,7 +156,7 @@ export const totalCapacityKw = (assets) => assets.reduce((sum, asset) => sum + M
 
 export const modelledBatteries = (assets) => activeAssets(assets, 'BATTERY_STORAGE').filter((asset) => Number(asset.metadata?.energyCapacityKwh) > 0);
 
-function batteryState(assets) {
+export function batteryState(assets) {
   const batteries = modelledBatteries(assets);
   const capacity = (asset) => Number(asset.metadata.energyCapacityKwh);
   return {
@@ -190,7 +190,7 @@ const socPct = (state) => (state.capacityKwh > 0 ? state.energyKwh / state.capac
 
 // Order: solar, batteries, facility generators, provider generators, grid.
 // `battery` and `providerBattery` are updated in place by this step.
-function dispatchHour({ demandKw, weatherPoint, assets, providerAssets, battery, providerBattery, hours, facility }) {
+export function dispatchHour({ demandKw, weatherPoint, assets, providerAssets, battery, providerBattery, hours, facility }) {
   const ownSolarKw = solarOutputKw(assets, weatherPoint.shortwave_radiation, weatherPoint.is_day);
   const providerSolarPotentialKw = solarOutputKw(providerAssets, weatherPoint.shortwave_radiation, weatherPoint.is_day);
   const planLimitKw = Number(facility.providerTariffPlan?.maxGridCapacityKw || 0) || Infinity;

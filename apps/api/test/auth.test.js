@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 import request from 'supertest';
 process.env.LOG_LEVEL = 'silent';
+// Even when a developer has a real key, this test reads the reset link from the reply.
+process.env.RESEND_API_KEY = '';
 const [{ app }, { prisma }] = await Promise.all([import('../src/app.js'), import('../src/lib/prisma.js')]);
 
 const marker = `m2-${randomUUID()}`;

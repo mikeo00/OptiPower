@@ -13,6 +13,9 @@ services:
       ACCESS_TOKEN_TTL_SECONDS: 900
       REFRESH_TOKEN_TTL_DAYS: 30
       SENTRY_DSN: ${SENTRY_DSN:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-onboarding@resend.dev}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
       LOG_LEVEL: info
       RABBITMQ_URL: amqp://optipower:optipower_dev@rabbitmq:5672
     ports:
@@ -31,6 +34,9 @@ services:
     restart: unless-stopped
     environment:
       SENTRY_DSN: ${SENTRY_DSN:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-onboarding@resend.dev}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
       NODE_ENV: development
       API_PORT: 4000
       WEB_ORIGIN: http://localhost:5173

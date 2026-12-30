@@ -1,0 +1,31 @@
+useAuth must be used inside AuthProvider
+useLocale must be used inside LocaleProvider
+ArrowRight
+ArrowLeft
+End
+Escape
+Tab
+Backspace
+ApiError
+OPTIPOWER
+Set your own random secret in production; the sample value is public
+No handler registered for queue {}
+HomePage
+OverviewPage
+SettingsPage
+FacilitiesPage
+FacilityDetailPage
+AssetsPage
+MonitoringPage
+SimulationLabPage
+ForecastingPage
+OptimizationPage
+NotificationsPage
+ReportsPage
+SupportPage
+ProviderPage
+Unhandled server error
+Scope: {} | Period: {} to {}
+{} Category: {} Facility: {}
+OptiPower contact form: {}
+{} Name: {} Email: {} Organization: {} Facility type: {}

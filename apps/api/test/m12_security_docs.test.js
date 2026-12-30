@@ -21,6 +21,44 @@ function cookieValue(response, name) {
   return entry.split(';')[0].slice(name.length + 1);
 }
 
+test('the API docs list exactly the real routes, with path parameters and JSON errors', async () => {
+  const real = [];
+  for (const layer of app._router.stack.filter((item) => item.name === 'router')) {
+    const base = layer.regexp.source.replace('^', '').replace('\\/?(?=\\/|$)', '').replaceAll('\\', '').replace('/api/v1', '');
+    for (const { route } of layer.handle.stack.filter((item) => item.route)) {
+      const path = `${base}${route.path === '/' ? '' : route.path}`.replace(/:(\w+)/g, '{$1}');
+      for (const method of Object.keys(route.methods)) real.push(`${method} ${path}`);
+    }
+  }
+  const { paths, components } = (await request(app).get('/api/v1/openapi.json')).body;
+  const documented = Object.entries(paths).flatMap(([path, operations]) => Object.keys(operations).map((method) => `${method} ${path}`));
+  assert.ok(real.length > 80);
+  assert.deepEqual(documented.sort(), real.sort());
+
+  for (const [path, operations] of Object.entries(paths)) {
+    for (const operation of Object.values(operations)) {
+      assert.deepEqual(operation.parameters.filter((item) => item.in === 'path').map((item) => item.name), [...path.matchAll(/\{(\w+)\}/g)].map((match) => match[1]));
+      for (const response of Object.values(operation.responses)) if (response.$ref) assert.ok(components.responses[response.$ref.split('/').at(-1)], response.$ref);
+    }
+  }
+});
+
+test('every error is JSON with its status, code and message', async () => {
+  const check = (response, status, code) => {
+    assert.equal(response.status, status);
+    assert.equal(response.body.success, false);
+    assert.equal(response.body.error.status, status);
+    assert.equal(response.body.error.code, code);
+    assert.ok(response.body.error.message);
+  };
+  const login = () => request(app).post('/api/v1/auth/login').set('content-type', 'application/json');
+  check(await request(app).get('/api/v1/nope'), 404, 'NOT_FOUND');
+  check(await request(app).get('/api/v1/facilities'), 401, 'UNAUTHENTICATED');
+  check(await login().send('{bad'), 400, 'INVALID_JSON');
+  check(await login().send('{}'), 400, 'VALIDATION_ERROR');
+  check(await login().send(JSON.stringify({ email: 'x'.repeat(1_100_000) })), 413, 'PAYLOAD_TOO_LARGE');
+});
+
 test('M12 OpenAPI spec, Swagger UI, system health, security headers, audit logs, and RBAC enforcement', async () => {
   const owner = request.agent(app);
   const analyst = request.agent(app);

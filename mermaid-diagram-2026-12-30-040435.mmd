@@ -1,128 +1,59 @@
-
 flowchart TB
-    U["Users: Owners, Managers, Analysts, Technicians, Support"]
-    FE["React Frontend"]
-    WAF["AWS WAF (Optional)"]
-    EC2["AWS EC2 Instance"]
-    NGINX["Nginx Reverse Proxy / Load Balancer"]
+    U["Users: Owners, Managers, Analysts, Technicians, Support, Providers"]
+    CADDY["Caddy: HTTPS / TLS"]
+    U --> CADDY
 
-    U --> FE
-    FE --> WAF --> EC2
-    EC2 --> NGINX
+    subgraph SERVER["One small server (AWS Lightsail or EC2), Docker Compose"]
+        NGINX["Nginx: serves the React app, forwards /api and /socket.io"]
 
-    subgraph AWS["AWS Cloud Infrastructure"]
-
-        subgraph API["Stateless Backend - Node.js / Express"]
-            A1["API Instance 1"]
-            A2["API Instance 2"]
-            AUTH["Authentication & Authorization"]
-            TEN["Tenant & RBAC Middleware"]
-            RL["Redis Distributed Rate Limiting"]
+        subgraph API["Node.js / Express API (one instance)"]
+            GUARD["Helmet, CSRF, rate limits kept in memory"]
+            AUTH["Authentication, tenant isolation, roles"]
+            ZOD["Zod validation"]
+            WS["Socket.IO live updates"]
+            JOBS["Background jobs: 10-minute energy samples, forecasts, optimization, reports, alert emails"]
         end
 
-        NGINX --> A1
-        NGINX --> A2
-        A1 --> AUTH
-        A2 --> AUTH
-        AUTH --> TEN --> RL
-
-        subgraph MODULES["Application Modules"]
+        subgraph MODULES["Application modules"]
             ORG["Organizations & Users"]
             FAC["Facilities & Energy Assets"]
+            PROV["Electricity Providers"]
             MON["Energy Monitoring"]
             FORE["Forecasting"]
             OPT["Optimization Engine"]
-            NOT["Notifications"]
+            NOT["Alerts & Notifications"]
             CHAT["Support Chat"]
             REP["Reports & Analytics"]
         end
 
-        RL --> ORG
-        RL --> FAC
-        RL --> MON
-        RL --> FORE
-        RL --> OPT
-        RL --> NOT
-        RL --> CHAT
-        RL --> REP
-
-        subgraph DATA["Data Layer"]
-            PG[("PostgreSQL Container")]
-            REDIS[("Redis Container")]
-        end
-
-        ORG --> PG
-        FAC --> PG
-        MON --> PG
-        FORE --> PG
-        OPT --> PG
-        CHAT --> PG
-        REP --> PG
-
-        MODULES --> REDIS
-
-        subgraph ASYNC["Asynchronous Processing"]
-            MQ[["RabbitMQ Message Broker"]]
-            W1["Notification Workers"]
-            W2["Forecasting Workers"]
-            W3["Optimization Workers"]
-            W4["Report Workers"]
-            DLQ[["Dead Letter Queue"]]
-        end
-
-        MON --> MQ
-        FORE --> MQ
-        OPT --> MQ
-        NOT --> MQ
-        REP --> MQ
-
-        MQ --> W1
-        MQ --> W2
-        MQ --> W3
-        MQ --> W4
-
-        W1 --> DLQ
-        W2 --> DLQ
-        W3 --> DLQ
-        W4 --> DLQ
-
-        W1 --> PG
-        W2 --> PG
-        W3 --> PG
-        W4 --> PG
-
-        subgraph REALTIME["Real-time Communication"]
-            WS["Socket.IO / WebSocket"]
-        end
-
-        CHAT <--> WS
-        NOT --> WS
-
-        subgraph SECURITY["Security & Operations"]
-            SM["AWS Systems Manager Parameter Store"]
-            TLS["HTTPS / TLS"]
-            AUDIT["Audit Logging"]
-            MONITOR["CloudWatch Monitoring & Logs"]
-            SENTRY["glitchtip "]
-            PINO["Pino Structured Logging"]
-            ZOD["Zod Validation"]
-            LINT["ESLint"]
-        end
-
-        SM -.-> API
-        API -.-> AUDIT
-        API -.-> MONITOR
-        API -.-> SENTRY
-        API -.-> PINO
-        API -.-> ZOD
-        API -.-> LINT
+        PG[("PostgreSQL 16, data on a Docker volume")]
+        LOGS["Pino logs, audit log table"]
+        BACKUP["Nightly backup script (pg_dump)"]
     end
 
-    EXT["Email / External Notification Providers"]
-    W1 --> EXT
+    CADDY --> NGINX --> GUARD --> AUTH --> ZOD --> MODULES
+    MODULES --> PG
+    MODULES --> JOBS --> PG
+    MODULES --> WS
+    API -.-> LOGS
+    PG --> BACKUP
 
-    EBS[("AWS EBS Persistent Storage")]
-    EC2 --> EBS
+    BACKUP --> S3[("Amazon S3: encrypted backups")]
+    API -.-> SENTRY["Sentry: errors and speed"]
+    MODULES --> WEATHER["Open-Meteo weather"]
+    JOBS --> EMAIL["Email service (optional webhook)"]
 
-    AS["Manual API Scaling on EC2"]
-    AS -.-> API
+    subgraph FUTURE["Not built: only if traffic outgrows one server"]
+        MQ[["RabbitMQ + separate worker (already in the code, used in development, off in production)"]]
+        A2["Second API instance"]
+        REDIS[("Redis: shared rate limits and Socket.IO")]
+        LB["Load balancer / AWS WAF"]
+        CW["CloudWatch, Parameter Store"]
+    end
+
+    JOBS -.-> MQ
+    API -.-> A2 -.-> REDIS
+    CADDY -.-> LB
+
+    classDef future stroke-dasharray: 5 5,color:#666
+    class MQ,A2,REDIS,LB,CW future

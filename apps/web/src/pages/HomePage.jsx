@@ -23,7 +23,7 @@ const SOLUTIONS = [
 ];
 
 const FEATURES = [
-  { icon: 'monitoring', title: 'Real-Time Monitoring', text: 'Monitor energy consumption and production across all connected assets.' },
+  { icon: 'monitoring', title: 'Energy Monitoring', text: 'Follow consumption and production for every asset, from your own meters or estimated from your setup and local weather.' },
   { icon: 'optimization', title: 'Intelligent Optimization', text: 'Identify opportunities to reduce energy costs through smarter energy distribution.' },
   { icon: 'forecasting', title: 'Predictive Analytics', text: 'Analyze historical consumption patterns and forecast future energy demand.' },
   { icon: 'cost', title: 'Energy Cost Management', text: 'Track electricity expenses and identify cost-saving opportunities.' },
@@ -32,8 +32,8 @@ const FEATURES = [
 ];
 
 const STEPS = [
-  { title: 'Connect Your Infrastructure', text: 'Connect your energy assets and facilities.' },
-  { title: 'Monitor and Analyze', text: 'Collect and visualize energy data in real time.' },
+  { title: 'Describe Your Infrastructure', text: 'Add your facilities and energy assets. No hardware is needed to start.' },
+  { title: 'Monitor and Analyze', text: 'See metered or estimated energy data, updated every 10 minutes.' },
   { title: 'Optimize and Save', text: 'Use intelligent insights to improve efficiency and reduce costs.' },
 ];
 

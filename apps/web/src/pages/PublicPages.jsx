@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
+import { ApiError, apiRequest } from '../lib/api.js';
 import { LogoMark } from '../components/LogoMark.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { Badge, Button, Card, Select, TextInput } from '../components/ui/index.jsx';
-
-const CONTACT_EMAIL = 'hello@optipower.local';
 
 const NAV_LINKS = [
   { to: '/home#product', label: 'Product' },
@@ -51,7 +50,6 @@ export function PublicLayout({ children }) {
           <div className="pub-footer-brand">
             <Link className="pub-logo" to="/home"><LogoMark /> OptiPower</Link>
             <p>Energy management for factories, hotels, hospitals and commercial buildings.</p>
-            <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
           </div>
           {FOOTER_LINKS.map(({ title, links: items }) => (
             <nav key={title} aria-label={title}><h2>{title}</h2><ul>{items.map(([to, label]) => <li key={label}><Link to={to}>{label}</Link></li>)}</ul></nav>
@@ -160,23 +158,36 @@ export function PrivacyPage() {
               When something fails, technical details such as the error, the page address, loading times and approximate location are sent to Sentry, our error reporting provider, and stored in the EU. We do not include passwords, cookies or form contents.
             </p>
           </Card>
+
+          <Card style={{ padding: 22, display: 'grid', gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 18 }}>6. Email Delivery</h2>
+            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.7, color: '#5c6b61' }}>
+              Contact messages, password reset links, alerts and scheduled reports are delivered by Resend, our email provider. It receives the recipient's address and the content of the email.
+            </p>
+          </Card>
         </div>
       </section>
     </PublicLayout>
   );
 }
 
-// shortcut: placeholder address, replace it with a real mailbox before going live.
+const EMPTY_MESSAGE = { name: '', email: '', organization: '', facilityType: 'FACTORY', message: '', website: '' };
 
 export function ContactPage() {
-  const [form, setForm] = useState({ name: '', email: '', organization: '', facilityType: 'FACTORY', message: '' });
+  const [form, setForm] = useState(EMPTY_MESSAGE);
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
-    const body = `${form.message}\n\n${form.name}\n${form.email}\n${form.organization} (${form.facilityType})`;
-    window.location.href = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`OptiPower inquiry from ${form.name}`)}&body=${encodeURIComponent(body)}`;
-    setSubmitted(true);
+    setError('');
+    setSending(true);
+    try {
+      await apiRequest('/contact', { method: 'POST', body: form }, false);
+      setSubmitted(true);
+    } catch (cause) { setError(cause instanceof ApiError ? cause.message : 'Your message could not be sent. Try again later.'); }
+    finally { setSending(false); }
   }
 
   return (
@@ -190,13 +201,11 @@ export function ContactPage() {
                 Contact OptiPower
               </h1>
               <p style={{ margin: 0, fontSize: 14, lineHeight: 1.7, color: '#5c6b61' }}>
-                Have questions about multi-site onboarding, sensor integrations, or enterprise optimization? Send us a note by email.
+                Have questions about multi-site onboarding, sensor integrations, or enterprise optimization? Send us a message and we will reply by email.
               </p>
             </div>
 
             <Card style={{ padding: 18, display: 'grid', gap: 10 }}>
-              <div><strong style={{ fontSize: 13 }}>Engineering & Onboarding</strong><p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>{CONTACT_EMAIL}</p></div>
-              <div><strong style={{ fontSize: 13 }}>Security & Privacy</strong><p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>security@optipower.local</p></div>
               <div><strong style={{ fontSize: 13 }}>Existing Customers</strong><p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>Sign in and open <Link to="/support" style={{ color: '#24513a', fontWeight: 600 }}>Live Support Chat</Link> inside your workspace.</p></div>
             </Card>
           </div>
@@ -205,21 +214,22 @@ export function ContactPage() {
             {submitted ? (
               <div style={{ display: 'grid', gap: 12, textAlign: 'center', padding: '20px 8px' }}>
                 <span className="empty-state-icon" style={{ margin: '0 auto' }}><Icon name="checkCircle" size={24} /></span>
-                <h2 style={{ margin: 0, fontSize: 20 }}>Finish in your email app</h2>
+                <h2 style={{ margin: 0, fontSize: 20 }}>Message sent</h2>
                 <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)', lineHeight: 1.6 }}>
-                  Your email app should have opened with this message. It is not sent until you send it there. If nothing opened, write to <strong>{CONTACT_EMAIL}</strong>.
+                  Thank you. We will reply to the email address you entered.
                 </p>
-                <Button variant="secondary" onClick={() => { setSubmitted(false); setForm({ name: '', email: '', organization: '', facilityType: 'FACTORY', message: '' }); }}>
+                <Button variant="secondary" onClick={() => { setSubmitted(false); setForm(EMPTY_MESSAGE); }}>
                   Write another message
                 </Button>
               </div>
             ) : (
               <form onSubmit={handleSubmit} style={{ display: 'grid', gap: 14 }}>
                 <h2 style={{ margin: 0, fontSize: 18 }}>Send a message</h2>
-                <TextInput label="Your name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-                <TextInput label="Work email" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+                {error && <div className="form-error" role="alert">{error}</div>}
+                <TextInput label="Your name" minLength={2} maxLength={80} required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                <TextInput label="Work email" maxLength={254} type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <TextInput label="Organization" value={form.organization} onChange={(e) => setForm({ ...form, organization: e.target.value })} />
+                  <TextInput label="Organization" maxLength={100} value={form.organization} onChange={(e) => setForm({ ...form, organization: e.target.value })} />
                   <Select
                     label="Primary facility type"
                     value={form.facilityType}
@@ -239,13 +249,18 @@ export function ContactPage() {
                     className="text-input"
                     required
                     rows={4}
+                    maxLength={4000}
                     style={{ height: 'auto', padding: '10px' }}
                     value={form.message}
                     onChange={(e) => setForm({ ...form, message: e.target.value })}
                   />
                 </label>
-                <Button type="submit" variant="primary" style={{ height: 42 }}>
-                  Send message <Icon name="arrow" size={15} />
+                <div hidden>
+                  <TextInput label="Leave this empty" tabIndex={-1} autoComplete="off" value={form.website} onChange={(e) => setForm({ ...form, website: e.target.value })} />
+                </div>
+                <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>You can send up to 2 messages a day.</p>
+                <Button type="submit" variant="primary" style={{ height: 42 }} disabled={sending}>
+                  {sending ? 'Sending…' : 'Send message'} <Icon name="arrow" size={15} />
                 </Button>
               </form>
             )}

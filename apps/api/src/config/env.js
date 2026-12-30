@@ -18,8 +18,9 @@ const envSchema = z.object({
   MODELLED_RETENTION_DAYS: z.coerce.number().int().min(100).default(400),
   LOG_LEVEL: z.string().default('info'),
   RABBITMQ_URL: z.string().optional().default(''),
-  EMAIL_WEBHOOK_URL: z.string().optional().default(''),
-  EMAIL_FROM: z.string().default('alerts@optipower.local'),
+  RESEND_API_KEY: z.string().trim().optional().default(''),
+  EMAIL_FROM: z.string().default('onboarding@resend.dev'),
+  CONTACT_EMAIL: z.string().optional().default(''),
   SENTRY_DSN: z.string().optional().default(''),
 }).refine((values) => values.NODE_ENV !== 'production' || !values.ACCESS_TOKEN_SECRET.startsWith('local-development-secret'), {
   message: 'Set your own random secret in production; the sample value is public',

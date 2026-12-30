@@ -19,6 +19,33 @@ function estimateCurrentAmps(powerKw, gridConnection) {
   return voltage > 0 ? rounded((powerKw * 1000) / (voltage * phaseFactor * 0.9), 1) : null;
 }
 
+// The saved row for one 10-minute sample of the modelled supply.
+export function modelledMeasurement(facility, current, bucket) {
+  const unservedKw = Math.max(0, current.unservedKw);
+  const servedKw = Math.max(0, current.demandKw - unservedKw);
+  return {
+    // One possible ID per facility and bucket, so a second worker cannot add a duplicate.
+    id: `modelled-${facility.id}-${bucket.getTime()}`,
+    organizationId: facility.organizationId,
+    facilityId: facility.id,
+    dataSource: 'MODELLED',
+    recordedAt: bucket,
+    consumptionKwh: rounded(servedKw / 6),
+    powerDemandKw: rounded(servedKw),
+    solarUsedKw: rounded(current.solarKw),
+    batteryDischargeKw: rounded(Math.max(0, current.batteryKw) + Math.max(0, current.providerBatteryKw)),
+    unservedKw: rounded(unservedKw),
+    sourceBreakdownComplete: true,
+    currentA: estimateCurrentAmps(servedKw, facility.gridConnection),
+    renewableKw: rounded(current.solarGenerationKw),
+    generatorKw: rounded(current.generatorKw + current.providerGeneratorKw),
+    gridImportKw: rounded(current.providerGridImportKw + current.gridImportKw),
+    providerSupplyKw: rounded(current.providerSupplyKw),
+    purchasedKw: rounded(current.purchasedKw),
+    batterySocPct: current.batterySocPct ?? current.providerBatterySocPct,
+  };
+}
+
 // Fuel left after a 10-minute step, for each active generator that tracks fuel.
 function fuelAfterStep(assets, generatedKw) {
   const generators = activeGenerators(assets);
@@ -128,33 +155,12 @@ export async function runFacilityMeterSimulation({ now = new Date(), app = null,
       const { current } = await buildFacilityLiveEstimate({ ...facility, providerShare: shares.get(facility.id) }, assets);
       if (current.demandKw == null) continue;
       const unservedKw = Math.max(0, current.unservedKw);
-      const servedKw = Math.max(0, current.demandKw - unservedKw);
       const batteries = current.batterySocPct == null ? [] : modelledBatteries(assets);
       const fuel = fuelAfterStep(assets, current.generatorKw);
       try {
         await prisma.$transaction([
           prisma.energyMeasurement.create({
-            data: {
-              // One possible ID per facility and bucket, so a second worker cannot add a duplicate.
-              id: `modelled-${facility.id}-${bucket.getTime()}`,
-              organizationId: facility.organizationId,
-              facilityId: facility.id,
-              dataSource: 'MODELLED',
-              recordedAt: bucket,
-              consumptionKwh: rounded(servedKw / 6),
-              powerDemandKw: rounded(servedKw),
-              solarUsedKw: rounded(current.solarKw),
-              batteryDischargeKw: rounded(Math.max(0, current.batteryKw) + Math.max(0, current.providerBatteryKw)),
-              unservedKw: rounded(unservedKw),
-              sourceBreakdownComplete: true,
-              currentA: estimateCurrentAmps(servedKw, facility.gridConnection),
-              renewableKw: rounded(current.solarGenerationKw),
-              generatorKw: rounded(current.generatorKw + current.providerGeneratorKw),
-              gridImportKw: rounded(current.providerGridImportKw + current.gridImportKw),
-              providerSupplyKw: rounded(current.providerSupplyKw),
-              purchasedKw: rounded(current.purchasedKw),
-              batterySocPct: current.batterySocPct ?? current.providerBatterySocPct,
-            },
+            data: modelledMeasurement(facility, current, bucket),
           }),
           // An edit made since the assets were read wins over the modelled value.
           ...batteries.map((asset) => prisma.energyAsset.updateMany({

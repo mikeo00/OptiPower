@@ -1,11 +1,14 @@
 import { captureException } from '../lib/errorTracker.js';
+import { errorBody } from '../lib/http.js';
 
 export function notFoundHandler(_req, res) {
-  res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Route not found' } });
+  res.status(404).json(errorBody(404, 'NOT_FOUND', 'Route not found'));
 }
 
 // Database and validation errors get a plain message; their own text exposes table and field details.
 function publicError(error) {
+  if (error?.type === 'entity.parse.failed') return { status: 400, code: 'INVALID_JSON', message: 'The request body is not valid JSON' };
+  if (error?.type === 'entity.too.large') return { status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'The request is too large' };
   if (Number.isInteger(error?.status)) return { status: error.status, code: error.code || 'REQUEST_FAILED', message: error.message };
   if (error?.name === 'ZodError') {
     const issue = error.issues?.[0];
@@ -21,5 +24,5 @@ function publicError(error) {
 export function errorHandler(error, req, res, _next) {
   const { status, code, message } = publicError(error);
   if (status >= 500) captureException(error, { path: req?.originalUrl?.split('?')[0], method: req?.method, requestId: req?.id });
-  res.status(status).json({ success: false, error: { code, message } });
+  res.status(status).json(errorBody(status, code, message));
 }

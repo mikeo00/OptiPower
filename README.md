@@ -99,15 +99,35 @@ npm test           # run API and web test suites
 
 For detailed browser workflows and calculation checks, see [`TESTING_GUIDE.md`](TESTING_GUIDE.md). For a plain-language setup walkthrough, see the [Organization and Facility Manual](docs/organization-and-facility-user-manual.md).
 
+## Demo account
+
+```bash
+docker compose exec api npm run demo -w @optipower/api
+```
+
+This creates a clean consumer organization and a provider with three realistic facilities and 30 days of modelled history, then prints the sign-in emails and a password. Set `DEMO_PASSWORD` to choose the password. Running it again rebuilds only this demo account. On the production server, use `docker compose --env-file .env.production -f docker-compose.prod.yml exec api npm run demo`.
+
+## Automatic checks
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs lint, all tests and the build on every push. One web test fails when a text has no Arabic translation; add the missing text to [`arabic.js`](apps/web/src/lib/arabic.js).
+
 ## Deploy
 
-[`docker-compose.prod.yml`](docker-compose.prod.yml) runs the smallest setup: nginx with the built website, one API container, and PostgreSQL. It needs no RabbitMQ or worker. Put these in an untracked `.env.production` file:
+[`docker-compose.prod.yml`](docker-compose.prod.yml) runs the smallest setup: Caddy for HTTPS, nginx with the built website, one API container, and PostgreSQL. It needs no RabbitMQ or worker. One server with 2 GB of memory is enough to start.
+
+1. Create a Linux server with Docker, for example on AWS Lightsail or EC2. Open ports 80 and 443 only, plus SSH for your own address.
+2. Point the domain's DNS record to the server's fixed IP address.
+3. Copy the project to `/srv/optipower` and put these in an untracked `.env.production` file:
 
 ```text
+DOMAIN=your-domain
 WEB_ORIGIN=https://your-domain
 POSTGRES_PASSWORD=<letters and digits>
 ACCESS_TOKEN_SECRET=<32 or more random characters>
-EMAIL_WEBHOOK_URL=<service that sends email>
+BACKUP_S3_BUCKET=<private S3 bucket for backups>
+RESEND_API_KEY=<Resend API key with sending access only, starts with re_>
+EMAIL_FROM=<address on a domain verified in Resend>
+CONTACT_EMAIL=<mailbox that receives contact messages>
 SENTRY_DSN=<key of the optipower-server project>
 VITE_SENTRY_DSN=<key of the optipower-frontend project>
 SENTRY_RELEASE=<version, for example the git commit>
@@ -116,15 +136,35 @@ SENTRY_PROJECT_WEB=optipower-frontend
 SENTRY_AUTH_TOKEN=<Sentry organization token, used only during the build>
 ```
 
+4. Start it. Caddy gets the certificate by itself:
+
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile https up -d --build
 ```
 
-- Put an HTTPS proxy or load balancer in front of port 8080. Sign-in cookies only work over HTTPS in production. Set `TRUST_PROXY=1` if nothing sits in front of nginx.
-- Without `EMAIL_WEBHOOK_URL`, password reset emails are not sent.
+5. Check that `https://your-domain/api/v1/health` answers `"database":"connected"`.
+
+- Sign-in cookies only work over HTTPS in production. If a load balancer already provides HTTPS, leave out `--profile https` and set `WEB_BIND=0.0.0.0`.
+- Email goes through [Resend](https://resend.com). Without `RESEND_API_KEY`, password reset, contact, alert and report emails are not sent. Until a domain is verified in Resend, keep `EMAIL_FROM=onboarding@resend.dev`: it only delivers to the Resend account owner's own address. For local work, put the same three values in the root `.env`, then run `docker compose up -d api worker`.
+- The password reset email is the published template `password-reset` in Resend, with the variable `RESET_LINK`. Edit its wording there. Another Resend account needs the same template.
+- A visitor can send 2 contact messages and ask for 3 password resets a day, counted per visitor address and per email address. The counts restart when the API restarts.
 - The `SENTRY_` values are optional. Without the two DSNs, no errors are reported. Without `SENTRY_AUTH_TOKEN`, website errors show minified code. For local work, put the DSNs in `.env`, `apps/api/.env` and `apps/web/.env`.
-- Migrations run when the API starts. Back up the `production_data` volume first.
 - Run one API container. Live updates are not shared between several.
+
+### Backups
+
+```bash
+sh deploy/backup.sh                             # save now
+sh deploy/restore.sh backups/<file>.dump --yes  # replace the database with a backup
+```
+
+- Run the backup every night with cron; the line to use is at the top of [`backup.sh`](deploy/backup.sh). It keeps 7 days on the server.
+- For S3, install the AWS CLI and give the server permission to write to that one private bucket. Add a lifecycle rule on the bucket to delete old copies.
+- The restore saves the current data first, and changes nothing if it fails. Try one restore before you depend on it.
+
+### Update or roll back
+
+Migrations run when the API starts, so back up first. Then get the new version and repeat step 4. To roll back, check out the previous version and repeat step 4; if the update changed the database, also restore the backup from before it.
 
 ## Configuration and security
 

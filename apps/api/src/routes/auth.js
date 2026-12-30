@@ -4,7 +4,8 @@ import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { clearAuthCookies, refreshCookieName, setAccessCookie, setAuthCookies } from '../lib/authCookies.js';
-import { asyncHandler, httpError, success } from '../lib/http.js';
+import { dailyLimit } from '../lib/dailyLimit.js';
+import { asyncHandler, errorBody, httpError, success } from '../lib/http.js';
 import { logger } from '../lib/logger.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import { prisma } from '../lib/prisma.js';
@@ -37,6 +38,10 @@ const registrationSchema = z.object({
 });
 const loginSchema = z.object({ email: z.email().trim().transform((value) => value.toLowerCase()), password: z.string().min(1).max(128) });
 const resetRequestSchema = z.object({ email: z.email().trim().transform((value) => value.toLowerCase()) });
+function acceptResetRequest(req, _res, next) {
+  req.body = resetRequestSchema.parse(req.body);
+  next();
+}
 const resetSchema = z.object({ token: z.string().min(20), password: z.string().min(12).max(128) });
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -44,7 +49,7 @@ const limiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   skipSuccessfulRequests: true,
-  handler: (_req, res) => res.status(429).json({ success: false, error: { code: 'RATE_LIMITED', message: 'Too many account requests. Try again later.' } }),
+  handler: (_req, res) => res.status(429).json(errorBody(429, 'RATE_LIMITED', 'Too many account requests. Try again later.')),
 });
 const sessionLifetimeMs = env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000;
 
@@ -176,8 +181,9 @@ authRouter.get('/me', requireAuth, asyncHandler(async (req, res) => {
   });
 }));
 
-authRouter.post('/password-reset/request', sameOrigin, limiter, asyncHandler(async (req, res) => {
-  const { email } = resetRequestSchema.parse(req.body);
+// The limit is the same for unknown addresses, so it does not reveal which accounts exist.
+authRouter.post('/password-reset/request', sameOrigin, limiter, acceptResetRequest, ...dailyLimit(3, 'You can ask for a password reset 3 times a day. Try again tomorrow.'), asyncHandler(async (req, res) => {
+  const { email } = req.body;
   const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
   let resetToken;
   if (user) {
@@ -189,13 +195,13 @@ authRouter.post('/password-reset/request', sameOrigin, limiter, asyncHandler(asy
     ]);
   }
   const data = { message: 'If the account exists, password reset instructions are ready.' };
-  if (resetToken && env.NODE_ENV !== 'production') data.resetToken = resetToken;
-  if (resetToken && env.NODE_ENV === 'production') {
+  const byEmail = env.NODE_ENV === 'production' || env.RESEND_API_KEY;
+  if (resetToken && !byEmail) data.resetToken = resetToken;
+  if (resetToken && byEmail) {
     // Not awaited: a slower reply would reveal that the account exists.
     sendAlertEmail({
       to: email,
-      subject: 'Reset your OptiPower password',
-      text: `Open this link within 30 minutes to choose a new password:\n${env.WEB_ORIGIN}/reset-password?token=${encodeURIComponent(resetToken)}\n\nIf you did not ask for this, ignore this email.`,
+      template: { id: 'password-reset', variables: { RESET_LINK: `${env.WEB_ORIGIN}/reset-password?token=${encodeURIComponent(resetToken)}` } },
     }).then(({ status, error }) => {
       if (status !== 'SENT') logger.error({ status, error }, 'Password reset email was not sent');
     });

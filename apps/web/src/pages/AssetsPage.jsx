@@ -36,7 +36,7 @@ import {
 import { apiRequest } from '../lib/api.js';
 import { formatTime, round1 } from '../lib/format.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
-import { useLatestLoad } from '../lib/live.js';
+import { useLatestLoad, usePolling } from '../lib/live.js';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
 const ASSET_CATALOG = [
@@ -83,6 +83,7 @@ function assetConditionSummary(asset) {
     const percent = metadata.fuelCapacityLitres > 0 ? Math.round(Number(metadata.fuelLevelLitres) / Number(metadata.fuelCapacityLitres) * 100) : null;
     details.push(`${round1(metadata.fuelLevelLitres)} L${percent == null ? '' : ` (${percent}%)`}`);
   }
+  if (['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) && (metadata.fuelLevelLitres == null || !(Number(metadata.fuelRateLitresPerHour) > 0))) details.push('Fuel use not tracked');
   if (asset.assetType === 'BATTERY_STORAGE' && asset.batteryChargePct != null) details.push(`${round1(asset.batteryChargePct)}% charge`);
   return details.join(' · ') || 'No service or fuel details';
 }
@@ -190,6 +191,16 @@ function DiagramCanvas({ facilityId, facilities, assets, canEdit, onNotify, onOp
   useEffect(() => {
     loadDiagram();
   }, [loadDiagram]);
+
+  // Inventory nodes follow the live asset values; positions and map-only symbols keep unsaved edits.
+  useEffect(() => {
+    const byId = new Map(assets.map((asset) => [asset.id, asset]));
+    setNodes((current) => current.map((node) => {
+      const asset = !node.data.diagramOnly && byId.get(node.id);
+      if (!asset || (asset.batteryChargePct === node.data.batteryChargePct && asset.status === node.data.status)) return node;
+      return { ...node, data: { ...node.data, batteryChargePct: asset.batteryChargePct, status: asset.status } };
+    }));
+  }, [assets, setNodes]);
 
   useEffect(() => {
     setEdges((current) => current.map((e) => decorateEdge(e, nodes)));
@@ -482,6 +493,11 @@ export function AssetsPage({ role, onNotify }) {
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Charge, fuel and status change every 10 minutes. Refresh quietly, so open forms stay as they are.
+  usePolling(async () => {
+    try { setAssets((await apiRequest('/assets')).assets ?? []); } catch { /* The next refresh tries again. */ }
+  }, 60_000);
 
   useEffect(() => {
     if (sharedFacilityId && sharedFacilityId !== 'all' && facilities.some((facility) => facility.id === sharedFacilityId)) {
