@@ -85,7 +85,7 @@ export function Popover({ label, icon, badge, children, className = '' }) {
   </div>;
 }
 
-export function Modal({ open, title, description, children, onClose, className = '' }) {
+export function Modal({ open, title, description, error, children, onClose, className = '' }) {
   const { t } = useLocale();
   const titleId = useId();
   const panelRef = useRef(null);
@@ -115,6 +115,7 @@ export function Modal({ open, title, description, children, onClose, className =
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onCloseRef.current?.(); }}>
     <section className={`modal ${className}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}>
       <div className="modal-heading"><div><h2 id={titleId}>{t(title)}</h2>{description && <p>{t(description)}</p>}</div><IconButton label="Close dialog" onClick={() => onCloseRef.current?.()}><Icon name="close" /></IconButton></div>
+      {error && <p className="form-error" role="alert">{error}</p>}
       {children}
     </section>
   </div>;
@@ -128,13 +129,8 @@ export function ConfirmDialog({ open, title, description, confirmLabel = 'Confir
   return <Modal open={open} title={title} description={description} onClose={onClose} className="confirm-modal"><div className="modal-actions"><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={onConfirm}>{confirmLabel}</Button></div></Modal>;
 }
 
-export function Toast({ message, onDismiss }) {
-  useEffect(() => { const timeout = window.setTimeout(onDismiss, 3600); return () => window.clearTimeout(timeout); }, [message, onDismiss]);
-  return <div className="toast" role="status" aria-live="polite"><Icon name="checkCircle" size={18} /><span>{message}</span><IconButton label="Dismiss notification" onClick={onDismiss}><Icon name="close" size={16} /></IconButton></div>;
-}
-
 export function DataTable({ columns, rows, emptyTitle, emptyDescription }) {
   const { t } = useLocale();
   if (!rows.length) return <Card><EmptyState title={emptyTitle} description={emptyDescription} /></Card>;
-  return <div className="table-wrap"><table className="data-table"><thead><tr>{columns.map((column) => <th key={column.key} scope="col">{t(column.label)}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.id}>{columns.map((column) => <td key={column.key}>{column.render ? column.render(row) : row[column.key]}</td>)}</tr>)}</tbody></table></div>;
+  return <div className="table-wrap"><table className="data-table"><thead><tr>{columns.map((column) => <th key={column.key} scope="col">{t(column.label)}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={row.id ?? index}>{columns.map((column) => <td key={column.key}>{column.render ? column.render(row) : row[column.key]}</td>)}</tr>)}</tbody></table></div>;
 }

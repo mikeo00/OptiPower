@@ -34,7 +34,9 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { formatTime, round1 } from '../lib/format.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
+import { useLatestLoad } from '../lib/live.js';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
 const ASSET_CATALOG = [
@@ -43,10 +45,10 @@ const ASSET_CATALOG = [
   { type: 'BATTERY_STORAGE', label: 'Battery Storage', short: 'BESS', tone: 'teal', defaultKw: 80 },
   { type: 'DIESEL_GENERATOR', label: 'On-site Diesel Generator', short: 'GEN', tone: 'amber', defaultKw: 150 },
   { type: 'NATURAL_GAS_GENERATOR', label: 'Natural Gas Generator', short: 'GAS', tone: 'amber', defaultKw: 150 },
+  { type: 'EQUIPMENT_LOAD', label: 'Equipment / Load', short: 'LOAD', tone: 'amber', defaultKw: 5 },
 ];
 
 const LEGACY_ASSET_META = {
-  EQUIPMENT_LOAD: { type: 'EQUIPMENT_LOAD', label: 'Equipment / Load', short: 'LOAD', tone: 'amber', defaultKw: 5 },
   MAIN_DISTRIBUTION: { type: 'MAIN_DISTRIBUTION', label: 'Main Distribution', short: 'MDB', tone: 'dark', defaultKw: 400 },
   ENERGY_METER: { type: 'ENERGY_METER', label: 'Energy Meter', short: 'MTR', tone: 'neutral', defaultKw: 0 },
   SMART_SENSOR: { type: 'SMART_SENSOR', label: 'Smart Sensor', short: 'SNS', tone: 'neutral', defaultKw: 0 },
@@ -79,9 +81,9 @@ function assetConditionSummary(asset) {
   }
   if (['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) && metadata.fuelLevelLitres != null) {
     const percent = metadata.fuelCapacityLitres > 0 ? Math.round(Number(metadata.fuelLevelLitres) / Number(metadata.fuelCapacityLitres) * 100) : null;
-    details.push(`${metadata.fuelLevelLitres} L${percent == null ? '' : ` (${percent}%)`}`);
+    details.push(`${round1(metadata.fuelLevelLitres)} L${percent == null ? '' : ` (${percent}%)`}`);
   }
-  if (asset.assetType === 'BATTERY_STORAGE' && asset.batteryChargePct != null) details.push(`${asset.batteryChargePct}% charge`);
+  if (asset.assetType === 'BATTERY_STORAGE' && asset.batteryChargePct != null) details.push(`${round1(asset.batteryChargePct)}% charge`);
   return details.join(' · ') || 'No service or fuel details';
 }
 
@@ -110,7 +112,7 @@ function EnergyAssetNode({ data, selected }) {
         </>}
       </div>
       {data.assetType === 'BATTERY_STORAGE' && (
-        <div className="flow-battery-bar" title={`Charge: ${data.batteryChargePct ?? 0}%`}>
+        <div className="flow-battery-bar" title={`Charge: ${round1(data.batteryChargePct ?? 0)}%`}>
           <div style={{ width: `${Math.min(100, Math.max(0, data.batteryChargePct ?? 0))}%` }} />
         </div>
       )}
@@ -153,12 +155,15 @@ function DiagramCanvas({ facilityId, facilities, assets, canEdit, onNotify, onOp
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const beginDiagram = useLatestLoad();
   const loadDiagram = useCallback(async () => {
+    const isCurrent = beginDiagram();
     if (!facilityId) return;
     setLoading(true);
     setError('');
     try {
       const result = await apiRequest(`/assets/diagrams/${facilityId}`);
+      if (!isCurrent()) return;
       const savedNodes = result.diagram?.nodes ?? [];
       const savedById = new Map(savedNodes.map((node) => [node.id, node]));
       const loadedNodes = (result.assets ?? []).map((asset, index) => ({
@@ -176,11 +181,11 @@ function DiagramCanvas({ facilityId, facilities, assets, canEdit, onNotify, onOp
       setEdges(loadedEdges.map((e) => decorateEdge(e, allNodes)));
       setSelectedNodeId(null);
     } catch (cause) {
-      setError(cause.message || 'Unable to load energy diagram.');
+      if (isCurrent()) setError(cause.message || 'Unable to load energy diagram.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [facilityId, setNodes, setEdges]);
+  }, [facilityId, setNodes, setEdges, beginDiagram]);
 
   useEffect(() => {
     loadDiagram();
@@ -398,7 +403,7 @@ function DiagramCanvas({ facilityId, facilities, assets, canEdit, onNotify, onOp
               <Select label="Status" value={selectedNode.data.status} onChange={(event) => updateSelectedData({ status: event.target.value })} options={STATUS_OPTIONS} />
               <TextInput label="Configured capacity (kW)" type="number" min={0} value={String(selectedNode.data.capacityKw ?? 0)} onChange={(event) => updateSelectedData({ capacityKw: Number(event.target.value) })} />
               <TextInput label="Configured power (kW)" type="number" value={String(selectedNode.data.currentPowerKw ?? 0)} onChange={(event) => updateSelectedData({ currentPowerKw: Number(event.target.value) })} />
-              {selectedNode.data.assetType === 'BATTERY_STORAGE' && <TextInput label="Charge level (%)" type="number" min={0} max={100} value={String(selectedNode.data.batteryChargePct ?? 0)} onChange={(event) => updateSelectedData({ batteryChargePct: Number(event.target.value) })} />}
+              {selectedNode.data.assetType === 'BATTERY_STORAGE' && <TextInput label="Charge level (%)" type="number" min={0} max={100} value={String(round1(selectedNode.data.batteryChargePct ?? 0))} onChange={(event) => updateSelectedData({ batteryChargePct: Number(event.target.value) })} />}
               <small className="widget-kpi-sub">Map symbol only. It does not create or control physical equipment.</small>
             </> : <><p>Status: {selectedNode.data.status}<br/>Configured capacity: {selectedNode.data.capacityKw} kW<br/>Configured power: {selectedNode.data.currentPowerKw} kW</p><small className="widget-kpi-sub">Inventory settings, not live readings.</small></>}
             {canEdit && (
@@ -466,15 +471,13 @@ export function AssetsPage({ role, onNotify }) {
       const facList = facRes.facilities ?? [];
       setFacilities(facList);
       setAssets(assetRes.assets ?? []);
-      if (facList.length && !selectedFacilityId) {
-        setSelectedFacilityId(facList[0].id);
-      }
+      setSelectedFacilityId((current) => current || facList[0]?.id || '');
     } catch (cause) {
       setError(cause.message || 'Unable to load energy assets.');
     } finally {
       setLoading(false);
     }
-  }, [selectedFacilityId]);
+  }, []);
 
   useEffect(() => {
     loadAll();
@@ -487,6 +490,7 @@ export function AssetsPage({ role, onNotify }) {
   }, [sharedFacilityId, facilities]);
 
   function openCreateAsset() {
+    setError('');
     setEditingAsset(null);
     setForm({
       ...EMPTY_ASSET_FORM,
@@ -496,6 +500,7 @@ export function AssetsPage({ role, onNotify }) {
   }
 
   function openEditAsset(asset) {
+    setError('');
     setEditingAsset(asset);
     setForm({
       facilityId: asset.facilityId,
@@ -506,12 +511,12 @@ export function AssetsPage({ role, onNotify }) {
       solarPanelCount: String(asset.metadata?.panelCount ?? Math.max(1, Math.round(Number(asset.capacityKw || 0) / Number(asset.metadata?.panelRatingKw || 0.55)))),
       solarPanelRatingKw: String(asset.metadata?.panelRatingKw ?? '0.55'),
       currentPowerKw: String(asset.currentPowerKw),
-      batteryChargePct: asset.batteryChargePct != null ? String(asset.batteryChargePct) : '',
+      batteryChargePct: asset.batteryChargePct != null ? String(round1(asset.batteryChargePct)) : '',
       batteryEnergyKwh: asset.metadata?.energyCapacityKwh != null ? String(asset.metadata.energyCapacityKwh) : '',
       commissionedOn: asset.metadata?.commissionedOn ?? '',
       serviceLifeYears: String(asset.metadata?.serviceLifeYears ?? (asset.assetType === 'BATTERY_STORAGE' ? 10 : 25)),
       fuelCapacityLitres: asset.metadata?.fuelCapacityLitres != null ? String(asset.metadata.fuelCapacityLitres) : '',
-      fuelLevelLitres: asset.metadata?.fuelLevelLitres != null ? String(asset.metadata.fuelLevelLitres) : '',
+      fuelLevelLitres: asset.metadata?.fuelLevelLitres != null ? String(round1(asset.metadata.fuelLevelLitres)) : '',
       fuelRateLitresPerHour: asset.metadata?.fuelRateLitresPerHour != null ? String(asset.metadata.fuelRateLitresPerHour) : '',
       dailyOperatingHours: asset.metadata?.dailyOperatingHours != null ? String(asset.metadata.dailyOperatingHours) : '8',
       loadCategory: asset.metadata?.loadCategory ?? 'GENERAL',
@@ -524,6 +529,12 @@ export function AssetsPage({ role, onNotify }) {
     setSaving(true);
     setError('');
     try {
+      const isGenerator = ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType);
+      const asNumber = (value) => value === '' ? undefined : Number(value);
+      // Charge and fuel move on their own. Send them only when edited, so a rename does not turn them back.
+      const chargeEdited = !editingAsset || form.batteryChargePct !== String(round1(editingAsset.batteryChargePct));
+      const fuelEdited = !editingAsset || form.fuelLevelLitres !== String(round1(editingAsset.metadata?.fuelLevelLitres));
+      const latestMetadata = editingAsset ? (await apiRequest(`/assets/${editingAsset.id}`)).asset.metadata : null;
       const payload = {
         facilityId: form.facilityId,
         name: form.name,
@@ -532,15 +543,13 @@ export function AssetsPage({ role, onNotify }) {
         capacityKw: form.assetType === 'SOLAR_PANELS' ? Number(form.solarPanelCount) * Number(form.solarPanelRatingKw) : Number(form.capacityKw),
         ...(form.assetType === 'SOLAR_PANELS' ? { panelCount: Number(form.solarPanelCount), panelRatingKw: Number(form.solarPanelRatingKw) } : {}),
         currentPowerKw: form.assetType === 'SOLAR_PANELS' ? 0 : Number(form.currentPowerKw),
-        batteryChargePct:
-          form.assetType === 'BATTERY_STORAGE' ? Number(form.batteryChargePct) : null,
+        ...(form.assetType !== 'BATTERY_STORAGE' ? { batteryChargePct: null } : chargeEdited ? { batteryChargePct: Number(form.batteryChargePct) } : {}),
         metadata: {
-          ...(editingAsset?.metadata ?? {}),
-          ...(form.commissionedOn ? { commissionedOn: form.commissionedOn } : {}),
-          ...(form.serviceLifeYears !== '' ? { serviceLifeYears: Number(form.serviceLifeYears) } : {}),
-          ...(['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType) && form.fuelCapacityLitres !== '' ? { fuelCapacityLitres: Number(form.fuelCapacityLitres) } : {}),
-          ...(['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType) && form.fuelLevelLitres !== '' ? { fuelLevelLitres: Number(form.fuelLevelLitres) } : {}),
-          ...(['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(form.assetType) && form.fuelRateLitresPerHour !== '' ? { fuelRateLitresPerHour: Number(form.fuelRateLitresPerHour) } : {}),
+          ...(latestMetadata ?? {}),
+          commissionedOn: form.commissionedOn || undefined,
+          serviceLifeYears: asNumber(form.serviceLifeYears),
+          ...(isGenerator ? { fuelCapacityLitres: asNumber(form.fuelCapacityLitres), fuelRateLitresPerHour: asNumber(form.fuelRateLitresPerHour) } : {}),
+          ...(isGenerator && fuelEdited ? { fuelLevelLitres: asNumber(form.fuelLevelLitres) } : {}),
           ...(form.assetType === 'SOLAR_PANELS' ? { panelCount: Number(form.solarPanelCount), panelRatingKw: Number(form.solarPanelRatingKw) } : {}),
           ...(form.assetType === 'BATTERY_STORAGE' && form.batteryEnergyKwh !== '' ? { energyCapacityKwh: Number(form.batteryEnergyKwh) } : {}),
           ...(form.assetType === 'EQUIPMENT_LOAD' ? { dailyOperatingHours: Number(form.dailyOperatingHours) } : {}),
@@ -571,6 +580,7 @@ export function AssetsPage({ role, onNotify }) {
       setDeleteTarget(null);
       await loadAll();
     } catch (cause) {
+      setDeleteTarget(null);
       setError(cause.message || 'Unable to remove asset.');
     }
   }
@@ -614,6 +624,7 @@ export function AssetsPage({ role, onNotify }) {
       ),
     },
   ];
+  const historyTime = (value) => formatTime(value, facilities.find((item) => item.id === historyAsset?.facilityId)?.timeZone, true);
   const facilityAssets = assets.filter((asset) => asset.facilityId === selectedFacilityId);
 
   return (
@@ -671,11 +682,11 @@ export function AssetsPage({ role, onNotify }) {
           columns={assetColumns}
           rows={facilityAssets}
           emptyTitle="No energy assets yet"
-          emptyDescription="Add solar panels, batteries, meters, or grid connections to track them here."
+          emptyDescription="Add solar panels, batteries, generators, equipment, or grid connections to track them here."
         />
       )}
 
-      <Modal
+      <Modal error={error}
         open={formOpen}
         title={editingAsset ? t('Edit energy asset') : t('Add energy asset')}
         description="This creates an inventory record. Status and power values are not synchronized with equipment unless readings are ingested."
@@ -705,7 +716,7 @@ export function AssetsPage({ role, onNotify }) {
                 assetType: e.target.value,
                 serviceLifeYears: f.serviceLifeYears === '25' && e.target.value === 'BATTERY_STORAGE' ? '10' : f.serviceLifeYears,
               }))}
-              options={ASSET_CATALOG.map((item) => ({ value: item.type, label: t(item.label) }))}
+              options={(ASSET_CATALOG.some((item) => item.type === form.assetType) ? ASSET_CATALOG : [...ASSET_CATALOG, TYPE_META[form.assetType]]).map((item) => ({ value: item.type, label: t(item.label) }))}
             />
             <Select
               label={t('Status')}
@@ -771,7 +782,7 @@ export function AssetsPage({ role, onNotify }) {
         </form>
       </Modal>
 
-      <Modal
+      <Modal error={error}
         open={Boolean(historyAsset)}
         title={`Historical Performance — ${historyAsset?.name ?? ''}`}
         description="Recorded meter readings associated with this asset. Values submitted by users are not device-verified."
@@ -781,9 +792,9 @@ export function AssetsPage({ role, onNotify }) {
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={historyData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+              <XAxis dataKey="label" tickFormatter={historyTime} minTickGap={24} tick={{ fontSize: 11 }} />
               <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
+              <Tooltip labelFormatter={historyTime} />
               <Area type="monotone" dataKey="powerKw" name="Recorded demand (kW)" stroke="#059669" fill="#a7f3d0" />
             </AreaChart>
           </ResponsiveContainer>

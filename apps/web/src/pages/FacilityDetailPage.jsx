@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import { Badge, Button, Card, DataTable } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { formatTime } from '../lib/format.js';
 
 export function FacilityDetailPage() {
   const { facilityId } = useParams();
@@ -62,17 +63,18 @@ export function FacilityDetailPage() {
   }
 
   const { facility, dashboard } = data;
-  const { metrics, history, forecasts, assets, alerts, efficiencyIndicators } = dashboard;
+  const { metrics, history, forecasts, assets, alerts, efficiencyIndicators, forecastGranularity } = dashboard;
+  const forecastTime = (value) => formatTime(value, facility.timeZone, true);
 
   const assetColumns = [
     { key: 'name', label: 'Asset' },
-    { key: 'type', label: 'Type' },
+    { key: 'type', label: 'Type', render: (asset) => asset.type.replace(/_/g, ' ') },
     { key: 'capacity', label: 'Capacity' },
     {
       key: 'status',
       label: 'Status',
       render: (asset) => (
-        <Badge tone={asset.status === 'Online' || asset.status === 'Generating' ? 'green' : 'amber'}>
+        <Badge tone={asset.status === 'ONLINE' ? 'green' : 'amber'}>
           {asset.status}
         </Badge>
       ),
@@ -90,7 +92,7 @@ export function FacilityDetailPage() {
         </div>
         <Badge tone="neutral">Efficiency rating unavailable</Badge>
       </div>
-      <Card className="dashboard-filters-card"><p className="widget-kpi-sub">Readings are manually submitted and not verified against a connected meter. Estimates are shown only where recorded data exists.</p></Card>
+      <Card className="dashboard-filters-card"><p className="widget-kpi-sub">Readings are modeled from this facility’s setup and local weather until a real meter sends data. A dash means there is not enough data for that figure.</p></Card>
 
       <div className="dashboard-grid">
         <div className="widget-slot widget-slot-sm">
@@ -125,7 +127,7 @@ export function FacilityDetailPage() {
             <span className="widget-card-title">Active Alerts</span>
             <div className="widget-kpi">
               <div className="widget-kpi-value">{alerts.length}</div>
-              <span className="widget-kpi-sub">{efficiencyIndicators.renewableSharePct == null ? 'Renewable share unavailable' : `${efficiencyIndicators.renewableSharePct}% estimated from submitted readings`}</span>
+              <span className="widget-kpi-sub">{efficiencyIndicators.renewableSharePct == null ? 'Renewable share unavailable' : `${efficiencyIndicators.renewableSharePct}% renewable, from recorded readings`}</span>
             </div>
           </Card>
         </div>
@@ -155,14 +157,14 @@ export function FacilityDetailPage() {
 
         <div className="widget-slot widget-slot-md">
           <Card className="widget-card">
-            <span className="widget-card-title">7-Day Demand Forecast</span>
+            <span className="widget-card-title">Latest {forecastGranularity ? `${forecastGranularity.toLowerCase()} ` : ''}energy forecast</span>
             {forecasts.length ? <div className="widget-chart-box">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={forecasts}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="label" tick={{ fontSize: 12 }} />
+                  <XAxis dataKey="targetAt" tickFormatter={forecastTime} minTickGap={24} tick={{ fontSize: 12 }} />
                   <YAxis tick={{ fontSize: 12 }} />
-                  <Tooltip />
+                  <Tooltip labelFormatter={forecastTime} />
                   <Legend />
                   <Line type="monotone" dataKey="predictedKwh" name="Predicted (kWh)" stroke="#059669" strokeWidth={2} />
                   <Line type="monotone" dataKey="upperBoundKwh" name="Upper Bound" stroke="#94a3b8" strokeDasharray="4 4" dot={false} />
@@ -197,7 +199,7 @@ export function FacilityDetailPage() {
                   <div key={alt.id} className="facility-alert-item">
                     <Badge tone={alt.severity === 'critical' ? 'amber' : 'neutral'}>{alt.severity}</Badge>
                     <span>{alt.title}</span>
-                    <small>{alt.timestamp}</small>
+                    <small>{formatTime(alt.timestamp, facility.timeZone, true)}</small>
                   </div>
                 ))}
               </div>

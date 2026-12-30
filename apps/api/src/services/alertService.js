@@ -61,27 +61,43 @@ export async function createAlert({
   return alert;
 }
 
+const UNRESOLVED = ['OPEN', 'ACKNOWLEDGED'];
+
+// A condition that lasts for many samples keeps one unresolved alert.
+export async function createAlertOnce({ organizationId, facilityId = null, assetId = null, category, ...alert }) {
+  const existing = await prisma.alert.findFirst({
+    where: { organizationId, facilityId, assetId, category, status: { in: UNRESOLVED } },
+  });
+  return existing ?? createAlert({ organizationId, facilityId, assetId, category, ...alert });
+}
+
+// Closes alerts raised by the model once the model shows recovery. Alerts from people or meters stay open.
+export async function resolveModelledAlerts({ organizationId, facilityId, assetId = null, category, app = null }) {
+  const { count } = await prisma.alert.updateMany({
+    where: { organizationId, facilityId, assetId, category, status: { in: UNRESOLVED }, metadata: { path: ['modeled'], equals: true } },
+    data: { status: 'RESOLVED', resolvedAt: new Date() },
+  });
+  if (count) broadcastOrgEvent(app, organizationId, 'alert:updated', { facilityId, category, resolvedCount: count });
+}
+
 export async function createPowerOutageAlert({
   organizationId,
   facilityId,
   demandKw,
   unservedKw,
+  timeZone = 'UTC',
   recordedAt = new Date(),
   createdById = null,
   app = null,
 }) {
-  const activeAlert = await prisma.alert.findFirst({
-    where: { organizationId, facilityId, category: 'POWER_OUTAGE', status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
-    select: { id: true },
-  });
-  if (activeAlert) return activeAlert;
-  return createAlert({
+  const time = new Date(recordedAt).toLocaleString('en-GB', { timeZone, dateStyle: 'medium', timeStyle: 'short' });
+  return createAlertOnce({
     organizationId,
     facilityId,
     category: 'POWER_OUTAGE',
     severity: 'CRITICAL',
     title: 'Facility power outage',
-    message: `Available modeled supply could not cover ${Number(unservedKw).toFixed(1)} kW of the facility’s ${Number(demandKw).toFixed(1)} kW demand at ${new Date(recordedAt).toLocaleString()}. Review the configured sources and equipment status.`,
+    message: `Available modeled supply could not cover ${Number(unservedKw).toFixed(1)} kW of the facility’s ${Number(demandKw).toFixed(1)} kW demand at ${time} (${timeZone}). Review the configured sources and equipment status.`,
     metadata: { demandKw, unservedKw, recordedAt: new Date(recordedAt).toISOString(), modeled: true },
     createdById,
     app,

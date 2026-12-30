@@ -3,6 +3,7 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      target: dev
     environment:
       NODE_ENV: development
       API_PORT: 4000
@@ -11,6 +12,7 @@ services:
       ACCESS_TOKEN_SECRET: local-development-secret-replace-this-with-32-plus-random-characters
       ACCESS_TOKEN_TTL_SECONDS: 900
       REFRESH_TOKEN_TTL_DAYS: 30
+      SENTRY_DSN: ${SENTRY_DSN:-}
       LOG_LEVEL: info
       RABBITMQ_URL: amqp://optipower:optipower_dev@rabbitmq:5672
     ports:
@@ -24,9 +26,11 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      target: dev
     command: ["npm", "run", "worker", "-w", "@optipower/api"]
     restart: unless-stopped
     environment:
+      SENTRY_DSN: ${SENTRY_DSN:-}
       NODE_ENV: development
       API_PORT: 4000
       WEB_ORIGIN: http://localhost:5173
@@ -43,9 +47,11 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      target: dev
     environment:
       WEB_PORT: 5173
       VITE_API_PROXY_TARGET: http://api:4000
+      VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
     ports:
       - "5173:5173"
     depends_on:

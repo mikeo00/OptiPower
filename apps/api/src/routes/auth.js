@@ -5,9 +5,11 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { clearAuthCookies, refreshCookieName, setAccessCookie, setAuthCookies } from '../lib/authCookies.js';
 import { asyncHandler, httpError, success } from '../lib/http.js';
+import { logger } from '../lib/logger.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import { prisma } from '../lib/prisma.js';
 import { createOpaqueToken, hashOpaqueToken } from '../lib/tokens.js';
+import { sendAlertEmail } from '../services/emailService.js';
 import { requireAuth, requireCsrf, requireSameOrigin } from '../middleware/auth.js';
 
 export const authRouter = Router();
@@ -187,7 +189,17 @@ authRouter.post('/password-reset/request', sameOrigin, limiter, asyncHandler(asy
     ]);
   }
   const data = { message: 'If the account exists, password reset instructions are ready.' };
-  if (env.NODE_ENV !== 'production' && resetToken) data.resetToken = resetToken;
+  if (resetToken && env.NODE_ENV !== 'production') data.resetToken = resetToken;
+  if (resetToken && env.NODE_ENV === 'production') {
+    // Not awaited: a slower reply would reveal that the account exists.
+    sendAlertEmail({
+      to: email,
+      subject: 'Reset your OptiPower password',
+      text: `Open this link within 30 minutes to choose a new password:\n${env.WEB_ORIGIN}/reset-password?token=${encodeURIComponent(resetToken)}\n\nIf you did not ask for this, ignore this email.`,
+    }).then(({ status, error }) => {
+      if (status !== 'SENT') logger.error({ status, error }, 'Password reset email was not sent');
+    });
+  }
   return success(res, data);
 }));
 

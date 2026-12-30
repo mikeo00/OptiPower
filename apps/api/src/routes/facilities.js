@@ -4,20 +4,29 @@ import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { computeZoneLoad } from '../services/zoneLoadCalculator.js';
-import { measurementSourceKwh } from '../services/sourceAttribution.js';
+import { energyBuckets, latestReadings } from '../services/energyRollup.js';
+import { hourlyRate, localParts } from '../services/tariffs.js';
 
 export const facilitiesRouter = Router();
+
+function isTimeZone(timeZone) {
+  try {
+    return Boolean(new Intl.DateTimeFormat('en', { timeZone }));
+  } catch {
+    return false;
+  }
+}
 
 const facilityBodySchema = z.object({
   name: z.string().trim().min(2).max(120),
   address: z.string().trim().min(2).max(240),
-  cityName: z.string().trim().max(120).optional().default(''),
+  cityName: z.string().trim().max(120).optional(),
   facilityType: z.enum(['FACTORY', 'HOTEL', 'HOSPITAL', 'COMMERCIAL', 'INDUSTRIAL', 'CIVILIAN']),
   buildingAreaSqm: z.coerce.number().positive().max(10_000_000),
   operatingSchedule: z.string().trim().min(2).max(120),
   energyTariff: z.string().trim().min(2).max(120),
   gridConnection: z.string().trim().min(2).max(120),
-  timeZone: z.string().trim().min(2).max(80),
+  timeZone: z.string().trim().min(2).max(80).refine(isTimeZone, 'Choose a valid time zone'),
   latitude: z.coerce.number().min(-90).max(90).nullable().optional(),
   longitude: z.coerce.number().min(-180).max(180).nullable().optional(),
   providerId: z.string().min(1).nullable().optional(),
@@ -60,69 +69,45 @@ function buildFacilityMetrics(facility, latestMeasurement = null, openAlertCount
   };
 }
 
-function facilityHourlyTariff(facility, date) {
-  const plan = facility?.providerConnectionStatus === 'APPROVED' ? facility?.providerTariffPlan : null;
-  if (plan && [plan.offPeakRate, plan.shoulderRate, plan.peakRate].every((rate) => Number(rate) > 0)) {
-    let hour = date.getUTCHours();
-    try {
-      hour = Number(new Intl.DateTimeFormat('en', { timeZone: facility.timeZone || 'UTC', hour: '2-digit', hourCycle: 'h23' }).format(date));
-    } catch { /* fallback to UTC */ }
-    const peak = Number(plan.peakStartHour) <= Number(plan.peakEndHour)
-      ? hour >= Number(plan.peakStartHour) && hour <= Number(plan.peakEndHour)
-      : hour >= Number(plan.peakStartHour) || hour <= Number(plan.peakEndHour);
-    if (peak) return Number(plan.peakRate);
-    return hour >= 7 && hour <= 22 ? Number(plan.shoulderRate) : Number(plan.offPeakRate);
-  }
-  return Number(String(facility?.energyTariff ?? '').match(/\$?\s*(\d+(?:\.\d+)?)/)?.[1]) || 0.56;
-}
+const round2 = (value) => Math.round(value * 100) / 100;
 
 async function buildFacilityDashboard(facility) {
-  const since = new Date(Date.now() - 30 * 86400000);
-  const [measurements, forecast, assets, alerts] = await Promise.all([
-    prisma.energyMeasurement.findMany({ where: { organizationId: facility.organizationId, facilityId: facility.id, dataSource: { not: 'SIMULATED' }, recordedAt: { gte: since } }, orderBy: { recordedAt: 'asc' } }),
-    prisma.forecastRun.findFirst({ where: { organizationId: facility.organizationId, facilityId: facility.id, status: 'COMPLETED', origin: { not: 'SIMULATED' } }, orderBy: { createdAt: 'desc' }, include: { points: { where: { targetAt: { gte: new Date() } }, orderBy: { targetAt: 'asc' }, take: 7 } } }),
-    prisma.energyAsset.findMany({ where: { organizationId: facility.organizationId, facilityId: facility.id }, orderBy: { createdAt: 'asc' } }),
-    prisma.alert.findMany({ where: { organizationId: facility.organizationId, facilityId: facility.id, status: { not: 'RESOLVED' } }, orderBy: { createdAt: 'desc' }, take: 8 }),
+  const now = new Date();
+  const [hours, [latest], forecast, assets, assetReadings, alerts] = await Promise.all([
+    energyBuckets({ facilityIds: [facility.id], since: new Date(now.getTime() - 30 * 86400000), until: now }),
+    latestReadings([facility.id]),
+    prisma.forecastRun.findFirst({ where: { facilityId: facility.id, status: 'COMPLETED', origin: { not: 'SIMULATED' } }, orderBy: { createdAt: 'desc' }, include: { points: { where: { targetAt: { gte: now } }, orderBy: { targetAt: 'asc' }, take: 24 } } }),
+    prisma.energyAsset.findMany({ where: { facilityId: facility.id }, orderBy: { createdAt: 'asc' } }),
+    prisma.energyMeasurement.findMany({
+      where: { facilityId: facility.id, assetId: { not: null }, dataSource: { not: 'SIMULATED' }, recordedAt: { gte: new Date(now.getTime() - 30 * 86400000) } },
+      distinct: ['assetId'], orderBy: { recordedAt: 'desc' }, select: { assetId: true, powerDemandKw: true },
+    }),
+    prisma.alert.findMany({ where: { facilityId: facility.id, organizationId: facility.organizationId, status: { not: 'RESOLVED' } }, orderBy: { createdAt: 'desc' }, take: 8 }),
   ]);
-  const latest = measurements.at(-1) ?? null;
   const daily = new Map();
-  for (const m of measurements) {
-    const day = m.recordedAt.toISOString().slice(0, 10);
+  for (const hour of hours) {
+    const { day } = localParts(hour.start, facility.timeZone);
     const row = daily.get(day) ?? { label: day, consumptionKwh: 0, solarKwh: 0, gridKwh: 0, batteryKwh: 0, generatorKwh: 0, unattributedKwh: 0, costUsd: 0 };
-    const kwh = Number(m.consumptionKwh || 0);
-    const sources = measurementSourceKwh(m);
-    const tariff = facilityHourlyTariff(facility, m.recordedAt);
-    row.consumptionKwh += kwh;
-    row.solarKwh += sources.solarKwh;
-    row.gridKwh += sources.gridKwh;
-    row.batteryKwh += sources.batteryKwh;
-    row.generatorKwh += sources.generatorKwh;
-    row.unattributedKwh += sources.unattributedKwh;
-    row.costUsd += kwh * tariff;
+    const rate = hour.purchasedKwh > 0 ? hourlyRate(facility, hour.start) : 0;
+    row.consumptionKwh += hour.kwh;
+    for (const field of ['solarKwh', 'gridKwh', 'batteryKwh', 'generatorKwh', 'unattributedKwh']) row[field] += hour[field];
+    // An unknown price or source makes the day's cost unknown, not zero.
+    row.costUsd = row.costUsd == null || rate == null || !hour.sourcesComplete ? null : row.costUsd + hour.purchasedKwh * rate;
     daily.set(day, row);
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const history = [...daily.values()].slice(-14).map((r) => Object.fromEntries(Object.entries(r).map(([key, value]) => [key, typeof value === 'number' ? Math.round(value * 100) / 100 : value])));
+  const days = [...daily.values()];
+  const history = days.slice(-14).map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === 'number' ? round2(value) : value])));
   const metrics = buildFacilityMetrics(facility, latest, alerts.length);
-  metrics.dailyKwh = daily.get(today)?.consumptionKwh ?? null;
-  metrics.monthlyCostUsd = measurements.length ? Math.round([...daily.values()].reduce((sum, d) => sum + d.costUsd, 0) * 100) / 100 : null;
-  const assetMeasurements = measurements.filter((m) => m.assetId);
-  const assetsWithReadings = assets.map((asset) => {
-    const reading = assetMeasurements.findLast((m) => m.assetId === asset.id);
-    return { id: asset.id, name: asset.name, type: asset.assetType, capacity: `${asset.capacityKw} kW`, status: asset.status, outputKw: reading?.powerDemandKw ?? null };
-  });
-  const efficiencyIndicators = {
-    score: null, grade: null,
-    euiKwhPerSqm: null,
-    powerFactor: null,
-    renewableSharePct: metrics.renewablePct,
-  };
+  metrics.dailyKwh = daily.has(localParts(now, facility.timeZone).day) ? round2(daily.get(localParts(now, facility.timeZone).day).consumptionKwh) : null;
+  metrics.monthlyCostUsd = days.length && days.every((day) => day.costUsd != null) ? round2(days.reduce((sum, day) => sum + day.costUsd, 0)) : null;
+  const readingByAsset = new Map(assetReadings.map((reading) => [reading.assetId, reading.powerDemandKw]));
   return {
     metrics, history,
-    forecasts: (forecast?.points ?? []).map((point) => ({ label: point.targetAt.toISOString().slice(0, 10), predictedKwh: point.predictedKwh, lowerBoundKwh: point.lowerBoundKwh, upperBoundKwh: point.upperBoundKwh })),
-    assets: assetsWithReadings,
+    forecastGranularity: forecast?.granularity ?? null,
+    forecasts: (forecast?.points ?? []).map((point) => ({ targetAt: point.targetAt, predictedKwh: point.predictedKwh, lowerBoundKwh: point.lowerBoundKwh, upperBoundKwh: point.upperBoundKwh })),
+    assets: assets.map((asset) => ({ id: asset.id, name: asset.name, type: asset.assetType, capacity: `${asset.capacityKw} kW`, status: asset.status, outputKw: readingByAsset.get(asset.id) ?? null })),
     alerts: alerts.map((alert) => ({ id: alert.id, severity: alert.severity.toLowerCase(), title: alert.title, timestamp: alert.createdAt })),
-    efficiencyIndicators,
+    efficiencyIndicators: { score: null, grade: null, euiKwhPerSqm: null, powerFactor: null, renewableSharePct: metrics.renewablePct },
   };
 }
 
@@ -187,7 +172,6 @@ facilitiesRouter.get(
       where,
       orderBy,
       include: {
-        measurements: { where: { dataSource: { not: 'SIMULATED' } }, orderBy: { recordedAt: 'desc' }, take: 1 },
         _count: { select: { alerts: { where: { status: { not: 'RESOLVED' } } } } },
         assignments: {
           include: { user: { select: { id: true, fullName: true, email: true } } },
@@ -195,12 +179,14 @@ facilitiesRouter.get(
       },
     });
 
+    const latest = new Map((await latestReadings(facilities.map((facility) => facility.id))).map((reading) => [reading.facilityId, reading]));
+
     res.json({
       success: true,
       data: {
         facilities: facilities.map((facility) => ({
           ...facility,
-          metrics: buildFacilityMetrics(facility, facility.measurements[0], facility._count.alerts),
+          metrics: buildFacilityMetrics(facility, latest.get(facility.id), facility._count.alerts),
         })),
       },
     });
@@ -212,17 +198,13 @@ facilitiesRouter.post(
   requireCsrf,
   requireRole('OWNER', 'MANAGER'),
   asyncHandler(async (req, res) => {
-    const org = await prisma.organization.findUnique({
-      where: { id: req.tenant.organizationId },
-      select: { kind: true },
-    });
-    if (org?.kind === 'PROVIDER') {
+    if (req.tenant.kind === 'PROVIDER') {
       throw httpError(403, 'PROVIDER_CANNOT_CREATE_FACILITIES', 'Electricity Provider organizations cannot create consumer facilities');
     }
 
     const parsed = facilityBodySchema.safeParse(req.body);
     if (!parsed.success) {
-      throw httpError(400, 'INVALID_FACILITY', 'Provide valid facility details');
+      throw httpError(400, 'INVALID_FACILITY', parsed.error.issues[0]?.path[0] === 'timeZone' ? 'Choose a valid time zone' : 'Provide valid facility details');
     }
 
     const zoneCalc = computeZoneLoad(parsed.data.facilityType, parsed.data.zones);
@@ -309,7 +291,7 @@ facilitiesRouter.patch(
   asyncHandler(async (req, res) => {
     const parsed = facilityBodySchema.partial().safeParse(req.body);
     if (!parsed.success) {
-      throw httpError(400, 'INVALID_FACILITY', 'Provide valid facility update fields');
+      throw httpError(400, 'INVALID_FACILITY', parsed.error.issues[0]?.path[0] === 'timeZone' ? 'Choose a valid time zone' : 'Provide valid facility update fields');
     }
 
     const existing = await prisma.facility.findFirst({

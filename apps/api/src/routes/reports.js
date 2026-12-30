@@ -4,7 +4,8 @@ import { asyncHandler, httpError } from '../lib/http.js';
 import { enqueueJob, QUEUES } from '../lib/jobQueue.js';
 import { buildReportPdfBuffer } from '../lib/pdfExport.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+import { facilityScope, requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+import { nextReportRunAt, reportPeriodStart } from '../services/reportSchedule.js';
 
 export const reportsRouter = Router();
 
@@ -34,14 +35,6 @@ const scheduleSchema = z.object({
   recipientEmail: z.string().email().nullable().optional(),
 });
 
-function computeNextRunAt(frequency) {
-  const next = new Date();
-  if (frequency === 'DAILY') next.setUTCDate(next.getUTCDate() + 1);
-  else if (frequency === 'MONTHLY') next.setUTCMonth(next.getUTCMonth() + 1);
-  else next.setUTCDate(next.getUTCDate() + 7);
-  return next;
-}
-
 reportsRouter.use(requireAuth, requireOrganization);
 
 reportsRouter.get(
@@ -51,6 +44,7 @@ reportsRouter.get(
     const [reports, schedules, facilities] = await Promise.all([
       prisma.report.findMany({
         where: { organizationId: req.tenant.organizationId },
+        omit: { csvContent: true },
         include: { facility: { select: { id: true, name: true } } },
         orderBy: { createdAt: 'desc' },
         take: 25,
@@ -61,7 +55,7 @@ reportsRouter.get(
         orderBy: { createdAt: 'desc' },
       }),
       prisma.facility.findMany({
-        where: { organizationId: req.tenant.organizationId },
+        where: facilityScope(req.tenant),
         select: { id: true, name: true },
         orderBy: { name: 'asc' },
       }),
@@ -100,7 +94,7 @@ reportsRouter.post(
     const facilityId = parsed.data.facilityId && parsed.data.facilityId !== 'all' ? parsed.data.facilityId : null;
     if (facilityId) {
       const facility = await prisma.facility.findFirst({
-        where: { id: facilityId, organizationId: req.tenant.organizationId },
+        where: { id: facilityId, ...facilityScope(req.tenant) },
         select: { id: true },
       });
       if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
@@ -110,6 +104,8 @@ reportsRouter.post(
     const startDate = parsed.data.startDate
       ? new Date(parsed.data.startDate)
       : new Date(endDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+
+    if (startDate >= endDate) throw httpError(400, 'INVALID_REPORT_REQUEST', 'The start date must be before the end date');
 
     const report = await prisma.report.create({
       data: {
@@ -139,6 +135,7 @@ reportsRouter.get(
       include: { facility: { select: { name: true } } },
     });
     if (!report) throw httpError(404, 'REPORT_NOT_FOUND', 'Report not found');
+    if (report.status === 'FAILED') throw httpError(409, 'REPORT_FAILED', 'This report failed. Generate it again.');
     if (report.status !== 'COMPLETED') throw httpError(409, 'REPORT_NOT_READY', 'Report is still processing');
 
     const format = req.query.format === 'pdf' ? 'pdf' : 'csv';
@@ -181,7 +178,7 @@ reportsRouter.post(
     const facilityId = parsed.data.facilityId && parsed.data.facilityId !== 'all' ? parsed.data.facilityId : null;
     if (facilityId) {
       const facility = await prisma.facility.findFirst({
-        where: { id: facilityId, organizationId: req.tenant.organizationId },
+        where: { id: facilityId, ...facilityScope(req.tenant) },
         select: { id: true },
       });
       if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
@@ -196,7 +193,7 @@ reportsRouter.post(
         reportType: parsed.data.reportType,
         frequency: parsed.data.frequency,
         recipientEmail: parsed.data.recipientEmail ?? null,
-        nextRunAt: computeNextRunAt(parsed.data.frequency),
+        nextRunAt: nextReportRunAt(parsed.data.frequency),
       },
       include: { facility: { select: { id: true, name: true } } },
     });
@@ -216,8 +213,7 @@ reportsRouter.post(
     if (!schedule) throw httpError(404, 'SCHEDULE_NOT_FOUND', 'Report schedule not found');
 
     const endDate = new Date();
-    const lookbackDays = schedule.frequency === 'DAILY' ? 1 : schedule.frequency === 'MONTHLY' ? 30 : 7;
-    const startDate = new Date(endDate.getTime() - lookbackDays * 24 * 60 * 60 * 1000);
+    const startDate = reportPeriodStart(schedule.frequency, endDate);
 
     const report = await prisma.report.create({
       data: {
@@ -235,10 +231,10 @@ reportsRouter.post(
 
     await prisma.reportSchedule.update({
       where: { id: schedule.id },
-      data: { lastRunAt: new Date(), nextRunAt: computeNextRunAt(schedule.frequency) },
+      data: { lastRunAt: new Date(), nextRunAt: nextReportRunAt(schedule.frequency) },
     });
 
-    const queue = await enqueueJob(QUEUES.REPORTS, { reportId: report.id }, { app: req.app });
+    const queue = await enqueueJob(QUEUES.REPORTS, { reportId: report.id, recipientEmail: schedule.recipientEmail }, { app: req.app });
     res.status(202).json({ success: true, data: { report, queue } });
   })
 );

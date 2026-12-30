@@ -1,0 +1,64 @@
+# Smallest production setup: no RabbitMQ and no worker. With RABBITMQ_URL empty the API runs jobs and schedules itself.
+# Run one API container only: live updates are not shared between API containers.
+services:
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: prod
+      # These are built into the website, so changing them needs a rebuild.
+      args:
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        SENTRY_RELEASE: ${SENTRY_RELEASE:-}
+        SENTRY_ORG: ${SENTRY_ORG:-}
+        SENTRY_PROJECT_WEB: ${SENTRY_PROJECT_WEB:-}
+      secrets:
+        - sentry_auth_token
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      - api
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: prod
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      WEB_ORIGIN: ${WEB_ORIGIN:?Set the public https address of the website}
+      DATABASE_URL: postgresql://optipower:${POSTGRES_PASSWORD:?Set a database password using letters and digits}@db:5432/optipower?schema=public
+      ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET:?Set a random secret of 32 or more characters}
+      # nginx is one proxy. Use 2 when a load balancer or HTTPS proxy sits in front of it.
+      TRUST_PROXY: ${TRUST_PROXY:-2}
+      EMAIL_WEBHOOK_URL: ${EMAIL_WEBHOOK_URL:-}
+      EMAIL_FROM: ${EMAIL_FROM:-alerts@optipower.local}
+      RABBITMQ_URL: ""
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-}
+      MODELLED_RETENTION_DAYS: ${MODELLED_RETENTION_DAYS:-400}
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: optipower
+      POSTGRES_USER: optipower
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a database password using letters and digits}
+    volumes:
+      - production_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U optipower -d optipower"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+secrets:
+  sentry_auth_token:
+    environment: SENTRY_AUTH_TOKEN
+
+volumes:
+  production_data:

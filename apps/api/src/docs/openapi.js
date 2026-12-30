@@ -68,8 +68,7 @@ export const openApiSpec = {
       get: {
         tags: ['Health'],
         summary: 'System metrics, DB latency, and 24h failed background jobs',
-        security: [],
-        responses: { 200: { description: 'System telemetry' } },
+        responses: { 200: { description: 'System telemetry' }, 401: { $ref: '#/components/responses/Unauthorized' } },
       },
     },
     '/auth/register': {

@@ -32,6 +32,7 @@ import { Badge, Button, Card, Select } from '../components/ui/index.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
+import { useLatestLoad } from '../lib/live.js';
 
 const WIDGET_META = {
   'kpi-total-consumption': { title: 'Total Energy Consumption', category: 'KPI' },
@@ -123,7 +124,7 @@ export function OverviewPage({ onNotify }) {
   const [compareMode, setCompareMode] = useState(true);
   const [hiddenSeries, setHiddenSeries] = useState({});
   const [overview, setOverview] = useState(null);
-  const [modelEstimates, setModelEstimates] = useState({});
+  const [estimateTotals, setEstimateTotals] = useState(null);
   const [widgets, setWidgets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -137,38 +138,43 @@ export function OverviewPage({ onNotify }) {
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
+  const beginDashboard = useLatestLoad();
   const loadDashboard = useCallback(async () => {
+    const isCurrent = beginDashboard();
     setLoading(true);
     setError('');
     try {
       const params = new globalThis.URLSearchParams(filters).toString();
-      const [overviewData, layoutData] = await Promise.all([
-        apiRequest(`/dashboard/overview?${params}`),
-        apiRequest('/dashboard/layout'),
-      ]);
-      setOverview(overviewData);
-      setWidgets(layoutData.widgets ?? []);
-      const estimateFacilities = (overviewData.facilities ?? []).filter((facility) => filters.facilityId === 'all' || facility.id === filters.facilityId).slice(0, 20);
-      const estimateResults = await Promise.allSettled(estimateFacilities.map(async (facility) => ({
-        facilityId: facility.id,
-        estimate: (await apiRequest(`/weather/facilities/${facility.id}/estimate`)).estimate,
-      })));
-      setModelEstimates(Object.fromEntries(estimateResults.filter((result) => result.status === 'fulfilled').map((result) => [result.value.facilityId, result.value.estimate])));
+      const result = await apiRequest(`/dashboard/overview?${params}`);
+      if (!isCurrent()) return;
+      setOverview(result);
     } catch (cause) {
-      setError(cause.message || 'Unable to load dashboard data.');
+      if (isCurrent()) setError(cause.message || 'Unable to load dashboard data.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [filters]);
+  }, [filters, beginDashboard]);
 
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
 
+  const loadLayout = useCallback(() => apiRequest('/dashboard/layout')
+    .then((result) => setWidgets(result.widgets ?? []))
+    .catch((cause) => setError(cause.message || 'Unable to load the dashboard layout.')), []);
+  useEffect(() => { loadLayout(); }, [loadLayout]);
+
+  // Estimates depend on the facility only, not on the date or source filters.
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest(`/weather/estimate-totals?facilityId=${encodeURIComponent(filters.facilityId)}`)
+      .catch(() => ({ totals: null }))
+      .then(({ totals }) => { if (!cancelled) setEstimateTotals(totals); });
+    return () => { cancelled = true; };
+  }, [filters.facilityId]);
+
   const visibleWidgets = useMemo(() => widgets.filter((w) => w.visible), [widgets]);
   const hiddenWidgets = useMemo(() => widgets.filter((w) => !w.visible), [widgets]);
-  const selectedEstimate = filters.facilityId === 'all' ? Object.values(modelEstimates)[0] : modelEstimates[filters.facilityId];
-  const next24hEstimateKwh = selectedEstimate?.hourly?.reduce((total, point) => total + Number(point.demandKw || 0), 0);
 
   function handleDragEnd(event) {
     const { active, over } = event;
@@ -317,7 +323,7 @@ export function OverviewPage({ onNotify }) {
               {kpis.predictedConsumptionKwh == null ? '—' : `${kpis.predictedConsumptionKwh.toLocaleString()} kWh`}
             </div>
             <span className="widget-kpi-sub">
-              No forecast data
+              {kpis.predictedConsumptionKwh == null ? 'No saved forecast for this period' : 'From the latest saved forecasts'}
             </span>
           </div>
         );
@@ -487,7 +493,7 @@ export function OverviewPage({ onNotify }) {
     <div className="dashboard-page">
       <div className="dashboard-header">
         <div>
-          <Badge tone="green" dot>LIVE TELEMETRY</Badge>
+          <Badge tone="neutral">{overview?.meterDataAvailable ? 'METER READINGS' : 'MODELED FROM FACILITY SETUP'}</Badge>
           <h1>Energy Overview</h1>
           <p>
             Recorded consumption, estimated source contribution, and data-backed forecasts where history is available.
@@ -535,7 +541,7 @@ export function OverviewPage({ onNotify }) {
         </div>
       </div>
 
-      {!loading && selectedEstimate?.available && <Card className="dashboard-filters-card"><div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}><div><strong>Weather and facility estimate</strong><p className="widget-kpi-sub" style={{ margin: '5px 0 0' }}>Calculated from facility load details, operating schedule, live weather, installed assets, and provider/grid access. This is modeled usage, not a meter reading.</p></div><div style={{ display: 'flex', gap: 28 }}><div><small className="widget-kpi-sub">Estimated demand now</small><strong style={{ display: 'block' }}>{selectedEstimate.current?.scheduleOpen === false ? 'Closed now (outside facility hours)' : selectedEstimate.current?.demandKw == null ? '—' : `${selectedEstimate.current.demandKw.toFixed(1)} kW`}</strong></div><div><small className="widget-kpi-sub">Estimated next 24 hours</small><strong style={{ display: 'block' }}>{next24hEstimateKwh == null ? '—' : `${next24hEstimateKwh.toFixed(1)} kWh`}</strong></div></div></div></Card>}
+      {estimateTotals?.facilityCount > 0 && <Card className="dashboard-filters-card"><div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}><div><strong>Weather and facility estimate{estimateTotals.facilityCount > 1 ? ` · ${estimateTotals.estimatedCount} of ${estimateTotals.facilityCount} facilities` : ''}</strong><p className="widget-kpi-sub" style={{ margin: '5px 0 0' }}>Calculated from facility load details, operating schedule, live weather, installed assets, and provider/grid access. This is modeled usage, not a meter reading.</p></div><div style={{ display: 'flex', gap: 28 }}><div><small className="widget-kpi-sub">Estimated demand now</small><strong style={{ display: 'block' }}>{estimateTotals.allClosed ? 'Closed now (outside facility hours)' : estimateTotals.demandKw == null ? '—' : `${estimateTotals.demandKw.toFixed(1)} kW`}</strong></div><div><small className="widget-kpi-sub">Estimated next 24 hours</small><strong style={{ display: 'block' }}>{estimateTotals.next24hKwh == null ? '—' : `${estimateTotals.next24hKwh.toFixed(1)} kWh`}</strong></div></div></div></Card>}
 
       <Card className="dashboard-filters-card">
         <div className="dashboard-filters-grid">
@@ -609,7 +615,7 @@ export function OverviewPage({ onNotify }) {
             <Icon name="info" size={16} />
             {error}
           </span>
-          <Button size="sm" variant="secondary" onClick={loadDashboard}>
+          <Button size="sm" variant="secondary" onClick={() => { loadDashboard(); loadLayout(); }}>
             Retry
           </Button>
         </Card>

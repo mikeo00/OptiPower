@@ -59,12 +59,19 @@ export const requireOrganization = asyncHandler(async (req, _res, next) => {
   if (req.params.organizationId && req.params.organizationId !== organizationId) throw httpError(403, 'TENANT_ACCESS_DENIED', 'You do not have access to this organization');
   const membership = await prisma.membership.findUnique({
     where: { userId_organizationId: { userId: req.auth.userId, organizationId } },
-    select: { id: true, role: true },
+    select: { id: true, role: true, organization: { select: { kind: true } } },
   });
   if (!membership) throw httpError(403, 'TENANT_ACCESS_DENIED', 'You do not have access to this organization');
-  req.tenant = { organizationId, role: membership.role, membershipId: membership.id };
+  req.tenant = { organizationId, role: membership.role, membershipId: membership.id, kind: membership.organization.kind };
   next();
 });
+
+// A provider reads its approved customers' facilities; any other organization reads its own.
+export function facilityScope(tenant) {
+  return tenant.kind === 'PROVIDER'
+    ? { providerId: tenant.organizationId, providerConnectionStatus: 'APPROVED' }
+    : { organizationId: tenant.organizationId };
+}
 
 export function requireRole(...roles) {
   return (req, _res, next) => {

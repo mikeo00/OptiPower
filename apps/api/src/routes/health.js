@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
+import { requireAuth } from '../middleware/auth.js';
 
 export const healthRouter = Router();
 
@@ -12,7 +13,7 @@ healthRouter.get('/', async (_req, res, next) => {
   }
 });
 
-healthRouter.get('/system', async (_req, res, next) => {
+healthRouter.get('/system', requireAuth, async (_req, res, next) => {
   try {
     const started = Date.now();
     await prisma.$queryRaw`SELECT 1`;

@@ -1,6 +1,11 @@
 import { prisma } from '../lib/prisma.js';
-import { buildFacilityLiveEstimate } from './facilityEstimateService.js';
-import { createPowerOutageAlert } from './alertService.js';
+import { logger } from '../lib/logger.js';
+import { createAlertOnce, createPowerOutageAlert, resolveModelledAlerts } from './alertService.js';
+import { activeGenerators, buildFacilityLiveEstimate, fuelLevelLitres, modelledBatteries, totalCapacityKw } from './facilityEstimateService.js';
+import { loadProviderShares } from './providerAllocation.js';
+
+const LOW_BATTERY_PCT = 20;
+const RECOVERED_BATTERY_PCT = 30;
 
 function rounded(value, places = 3) {
   const factor = 10 ** places;
@@ -14,131 +19,169 @@ function estimateCurrentAmps(powerKw, gridConnection) {
   return voltage > 0 ? rounded((powerKw * 1000) / (voltage * phaseFactor * 0.9), 1) : null;
 }
 
-export async function runFacilityMeterSimulation() {
-  const now = new Date();
+// Fuel left after a 10-minute step, for each active generator that tracks fuel.
+function fuelAfterStep(assets, generatedKw) {
+  const generators = activeGenerators(assets);
+  const load = generatedKw / (totalCapacityKw(generators) || Infinity);
+  return new Map(generators.flatMap((asset) => {
+    const details = asset.metadata?.fuelRateLitresPerHour == null ? asset : asset.metadata;
+    const usedLitres = Number(details.fuelRateLitresPerHour || 0) * load / 6;
+    if (fuelLevelLitres(asset) == null || !(usedLitres > 0)) return [];
+    const litres = Math.max(0, Number(fuelLevelLitres(asset)) - usedLitres);
+    const capacity = Number(asset.fuelCapacityLitres ?? asset.metadata?.fuelCapacityLitres);
+    return [[asset, { litres, low: capacity > 0 && litres / capacity <= 0.2 }]];
+  }));
+}
+
+async function applyProviderUsage(providerId, { batteryKwh, generatorKw }) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const provider = await prisma.organization.findUnique({ where: { id: providerId }, select: { supplyAssets: true, updatedAt: true } });
+    if (!Array.isArray(provider?.supplyAssets)) return;
+    const supplyAssets = provider.supplyAssets.map((asset) => ({ ...asset, status: asset.status || 'ONLINE' }));
+    for (const battery of modelledBatteries(supplyAssets)) battery.pooled = true;
+    const batteries = supplyAssets.filter((asset) => asset.pooled);
+    const capacityKwh = batteries.reduce((sum, asset) => sum + Number(asset.metadata.energyCapacityKwh), 0);
+    const storedKwh = batteries.reduce((sum, asset) => sum + Number(asset.metadata.energyCapacityKwh) * Number(asset.batteryChargePct || 0) / 100, 0);
+    for (const battery of batteries) {
+      delete battery.pooled;
+      battery.batteryChargePct = Math.min(100, Math.max(0, (storedKwh + batteryKwh) / capacityKwh * 100));
+    }
+    for (const [asset, fuel] of fuelAfterStep(supplyAssets, generatorKw)) {
+      asset.fuelLevelLitres = fuel.litres;
+      if (fuel.low) asset.status = 'WARNING';
+    }
+    const saved = await prisma.organization.updateMany({ where: { id: providerId, updatedAt: provider.updatedAt }, data: { supplyAssets } });
+    if (saved.count) return;
+  }
+  logger.warn({ providerId }, 'Provider source levels changed during sampling and were not updated');
+}
+
+async function syncAlerts(facility, sample, batteries, fuel, app) {
+  const target = { organizationId: facility.organizationId, facilityId: facility.id, app };
+  if (sample.unservedKw > 0.5) {
+    await createPowerOutageAlert({ ...target, ...sample, timeZone: facility.timeZone });
+  } else {
+    await resolveModelledAlerts({ ...target, category: 'POWER_OUTAGE' });
+  }
+  if (batteries.length && sample.batterySocPct < LOW_BATTERY_PCT) {
+    await createAlertOnce({
+      ...target,
+      category: 'BATTERY_LOW_CHARGE',
+      title: 'Battery low charge warning',
+      message: `Modelled battery charge is ${sample.batterySocPct.toFixed(1)}%. Check the battery, solar production and charging connections.`,
+      metadata: { batterySocPct: sample.batterySocPct, modeled: true },
+    });
+  } else if (batteries.length && sample.batterySocPct >= RECOVERED_BATTERY_PCT) {
+    await resolveModelledAlerts({ ...target, category: 'BATTERY_LOW_CHARGE' });
+  }
+  for (const generator of activeGenerators(facility.energyAssets)) {
+    const level = fuel.get(generator);
+    if (level?.low) {
+      await createAlertOnce({
+        ...target,
+        assetId: generator.id,
+        category: 'GENERATOR_PROBLEM',
+        title: `${generator.name} is low on fuel`,
+        message: `${generator.name} has about ${level.litres.toFixed(0)} L left, 20% or less of its tank. Verify the tank and refill it.`,
+        metadata: { fuelLevelLitres: level.litres, modeled: true },
+      });
+    } else if (Number(fuelLevelLitres(generator)) > Number(generator.metadata?.fuelCapacityLitres) * 0.2) {
+      await resolveModelledAlerts({ ...target, assetId: generator.id, category: 'GENERATOR_PROBLEM' });
+    }
+  }
+}
+
+export async function runFacilityMeterSimulation({ now = new Date(), app = null, facilityIds = null } = {}) {
   const bucket = new Date(now);
   bucket.setUTCMinutes(Math.floor(bucket.getUTCMinutes() / 10) * 10, 0, 0);
+  // A facility that reports real readings is measured, not modelled.
   const facilities = await prisma.facility.findMany({
+    where: {
+      ...(facilityIds ? { id: { in: facilityIds } } : {}),
+      measurements: {
+        none: {
+          OR: [
+            { dataSource: 'MODELLED', recordedAt: { gte: bucket } },
+            {
+              dataSource: { in: ['SENSOR', 'EXTERNAL_API'] },
+              recordedAt: { gte: new Date(now.getTime() - 3600_000) },
+              OR: [{ assetId: null }, { asset: { assetType: { in: ['ENERGY_METER', 'MAIN_DISTRIBUTION'] } } }],
+            },
+          ],
+        },
+      },
+    },
     include: {
-      energyAssets: { where: { status: { notIn: ['OFFLINE', 'FAULT'] } }, orderBy: { createdAt: 'asc' } },
+      energyAssets: { orderBy: { createdAt: 'asc' } },
       provider: { select: { name: true, supplyAssets: true } },
       providerTariffPlan: true,
     },
   });
+  if (!facilities.length) return { bucket, facilities: 0, created: 0 };
 
+  const shares = await loadProviderShares([...new Set(facilities.map((facility) => facility.providerId))]);
+  const providerUsage = new Map();
   let created = 0;
-  const providerStates = new Map();
   for (const facility of facilities) {
-    const latest = await prisma.energyMeasurement.findFirst({
-      where: { facilityId: facility.id, dataSource: 'MODELLED' },
-      orderBy: { recordedAt: 'desc' },
-      select: { recordedAt: true, batterySocPct: true },
-    });
-    if (latest?.recordedAt && latest.recordedAt >= bucket) continue;
-
     try {
-      const assets = facility.energyAssets.map((asset) => {
-        if (asset.assetType !== 'BATTERY_STORAGE' || latest?.batterySocPct == null) return asset;
-        const userEditedMoreRecently = asset.updatedAt && latest.recordedAt && asset.updatedAt > latest.recordedAt && asset.batteryChargePct != null;
-        return userEditedMoreRecently ? asset : { ...asset, batteryChargePct: latest.batterySocPct };
-      });
-      if (facility.providerId && facility.provider?.supplyAssets) {
-        if (!providerStates.has(facility.providerId)) providerStates.set(facility.providerId, structuredClone(facility.provider.supplyAssets));
-        facility.provider.supplyAssets = providerStates.get(facility.providerId);
-      }
-      const estimate = await buildFacilityLiveEstimate(facility, assets);
-      if (!estimate.available || estimate.current.demandKw == null) continue;
-      const demandKw = Math.max(0, Number(estimate.current.demandKw));
-      const servedKw = Math.max(0, demandKw - Number(estimate.current.unservedKw || 0));
-      const solarKw = Math.max(0, Number(estimate.current.solarGenerationKw || 0));
-      const solarUsedKw = Math.max(0, Number(estimate.current.solarKw || 0));
-      const batteryDischargeKw = Math.max(0, Number(estimate.current.batteryKw || 0)) + Math.max(0, Number(estimate.current.providerBatteryKw || 0));
-      const generatorKw = Math.max(0, Number(estimate.current.generatorKw || 0) + Number(estimate.current.providerGeneratorKw || 0));
-      const gridImportKw = Math.max(0, Number(estimate.current.providerGridImportKw || 0) + Number(estimate.current.gridImportKw || 0));
-      const unservedKw = Math.max(0, Number(estimate.current.unservedKw || 0));
-      await prisma.energyMeasurement.create({
-        data: {
-          organizationId: facility.organizationId,
-          facilityId: facility.id,
-          dataSource: 'MODELLED',
-          recordedAt: bucket,
-          consumptionKwh: rounded(servedKw / 6),
-          powerDemandKw: rounded(servedKw),
-          solarUsedKw: rounded(solarUsedKw),
-          batteryDischargeKw: rounded(batteryDischargeKw),
-          unservedKw: rounded(unservedKw),
-          sourceBreakdownComplete: true,
-          currentA: estimateCurrentAmps(servedKw, facility.gridConnection),
-          renewableKw: rounded(solarKw),
-          generatorKw: rounded(generatorKw),
-          gridImportKw: rounded(gridImportKw),
-          batterySocPct: (estimate.current.batterySocPct ?? estimate.current.providerBatterySocPct) == null
-            ? null
-            : rounded(estimate.current.batterySocPct ?? estimate.current.providerBatterySocPct, 1),
-          gridExportKw: 0,
-          isAnomaly: false,
-        },
-      });
-      if (unservedKw > 0.5) {
-        await createPowerOutageAlert({
-          organizationId: facility.organizationId,
-          facilityId: facility.id,
-          demandKw,
-          unservedKw,
-          recordedAt: bucket,
-        });
-      }
-      for (const asset of assets) {
-        if (asset.assetType === 'BATTERY_STORAGE' && estimate.current.batterySocPct != null) {
-          await prisma.energyAsset.update({ where: { id: asset.id }, data: { batteryChargePct: estimate.current.batterySocPct } });
-        }
-        if (!['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType)) continue;
-        const metadata = asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {};
-        if (metadata.fuelLevelLitres == null || Number(metadata.fuelRateLitresPerHour) <= 0) continue;
-        const installedGeneratorKw = assets.filter((item) =>
-          ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(item.assetType) &&
-          !['OFFLINE', 'FAULT', 'STANDBY'].includes(item.status) &&
-          ((item.metadata?.fuelLevelLitres ?? item.fuelLevelLitres) == null || Number(item.metadata?.fuelLevelLitres ?? item.fuelLevelLitres) > 0)
-        )
-          .reduce((sum, item) => sum + Math.max(0, Number(item.capacityKw || 0)), 0);
-        const usedLitres = Number(metadata.fuelRateLitresPerHour) *
-          (installedGeneratorKw > 0 ? Number(estimate.current.generatorKw || 0) / installedGeneratorKw : 0) / 6;
-        if (usedLitres <= 0) continue;
-        const fuelLevelLitres = Math.max(0, Number(metadata.fuelLevelLitres) - usedLitres);
-        const warning = Number(metadata.fuelCapacityLitres) > 0 && fuelLevelLitres / Number(metadata.fuelCapacityLitres) <= 0.2;
-        await prisma.energyAsset.update({
-          where: { id: asset.id },
-          data: {
-            metadata: { ...metadata, fuelLevelLitres },
-            ...(warning && !['OFFLINE', 'FAULT'].includes(asset.status) ? { status: 'WARNING' } : {}),
-          },
-        });
-      }
-      if (facility.providerId && providerStates.has(facility.providerId)) {
-        const supplyAssets = providerStates.get(facility.providerId);
-        const providerGenerators = supplyAssets.filter((asset) =>
-          ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) &&
-          !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) &&
-          (asset.fuelLevelLitres == null || Number(asset.fuelLevelLitres) > 0)
-        );
-        const installedProviderGeneratorKw = providerGenerators.reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0);
-        const providerGeneratorKw = Number(estimate.current.providerGeneratorKw || 0);
-        if (providerGeneratorKw > 0 && installedProviderGeneratorKw > 0) {
-          for (const asset of providerGenerators) {
-            if (asset.fuelLevelLitres == null || Number(asset.fuelRateLitresPerHour) <= 0) continue;
-            const usedLitres = Number(asset.fuelRateLitresPerHour) * providerGeneratorKw / installedProviderGeneratorKw / 6;
-            asset.fuelLevelLitres = Math.max(0, Number(asset.fuelLevelLitres) - usedLitres);
-            if (Number(asset.fuelCapacityLitres) > 0 && asset.fuelLevelLitres / Number(asset.fuelCapacityLitres) <= 0.2 && !['OFFLINE', 'FAULT'].includes(asset.status)) asset.status = 'WARNING';
-          }
-        }
+      const assets = facility.energyAssets;
+      const { current } = await buildFacilityLiveEstimate({ ...facility, providerShare: shares.get(facility.id) }, assets);
+      if (current.demandKw == null) continue;
+      const unservedKw = Math.max(0, current.unservedKw);
+      const servedKw = Math.max(0, current.demandKw - unservedKw);
+      const batteries = current.batterySocPct == null ? [] : modelledBatteries(assets);
+      const fuel = fuelAfterStep(assets, current.generatorKw);
+      try {
+        await prisma.$transaction([
+          prisma.energyMeasurement.create({
+            data: {
+              // One possible ID per facility and bucket, so a second worker cannot add a duplicate.
+              id: `modelled-${facility.id}-${bucket.getTime()}`,
+              organizationId: facility.organizationId,
+              facilityId: facility.id,
+              dataSource: 'MODELLED',
+              recordedAt: bucket,
+              consumptionKwh: rounded(servedKw / 6),
+              powerDemandKw: rounded(servedKw),
+              solarUsedKw: rounded(current.solarKw),
+              batteryDischargeKw: rounded(Math.max(0, current.batteryKw) + Math.max(0, current.providerBatteryKw)),
+              unservedKw: rounded(unservedKw),
+              sourceBreakdownComplete: true,
+              currentA: estimateCurrentAmps(servedKw, facility.gridConnection),
+              renewableKw: rounded(current.solarGenerationKw),
+              generatorKw: rounded(current.generatorKw + current.providerGeneratorKw),
+              gridImportKw: rounded(current.providerGridImportKw + current.gridImportKw),
+              providerSupplyKw: rounded(current.providerSupplyKw),
+              purchasedKw: rounded(current.purchasedKw),
+              batterySocPct: current.batterySocPct ?? current.providerBatterySocPct,
+            },
+          }),
+          // An edit made since the assets were read wins over the modelled value.
+          ...batteries.map((asset) => prisma.energyAsset.updateMany({
+            where: { id: asset.id, updatedAt: asset.updatedAt },
+            data: { batteryChargePct: current.batterySocPct },
+          })),
+          ...[...fuel].map(([asset, { litres, low }]) => prisma.energyAsset.updateMany({
+            where: { id: asset.id, updatedAt: asset.updatedAt },
+            data: { metadata: { ...asset.metadata, fuelLevelLitres: litres }, ...(low ? { status: 'WARNING' } : {}) },
+          })),
+        ]);
+      } catch (error) {
+        if (error.code === 'P2002') continue;
+        throw error;
       }
       created += 1;
+      if (current.providerAvailable) {
+        const usage = providerUsage.get(facility.providerId) ?? { batteryKwh: 0, generatorKw: 0 };
+        usage.batteryKwh += current.providerBatteryDeltaKwh;
+        usage.generatorKw += current.providerGeneratorKw;
+        providerUsage.set(facility.providerId, usage);
+      }
+      await syncAlerts(facility, { demandKw: current.demandKw, unservedKw, recordedAt: bucket, batterySocPct: current.batterySocPct }, batteries, fuel, app);
     } catch (error) {
-      console.error(`Modelled meter sample failed for facility ${facility.id}:`, error.message);
+      logger.error({ err: error, facilityId: facility.id }, 'Modelled meter sample failed');
     }
   }
-  for (const [providerId, supplyAssets] of providerStates) {
-    await prisma.organization.update({ where: { id: providerId }, data: { supplyAssets } });
-  }
+  for (const [providerId, usage] of providerUsage) await applyProviderUsage(providerId, usage);
   return { bucket, facilities: facilities.length, created };
 }

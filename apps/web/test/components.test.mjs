@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { demoDay, demoWeek } from '../src/lib/demoEnergy.js';
+import { formatTime, money, round1 } from '../src/lib/format.js';
 import { navSections } from '../src/lib/navigation.js';
 
 test('navigation permissions enforce RBAC routes for each role', () => {
@@ -56,4 +58,24 @@ test('UI components render accessible markup', async () => {
   } finally {
     rmSync(outfile, { force: true });
   }
+});
+
+test('missing numbers stay missing and times use the facility time zone', () => {
+  assert.equal(round1(null), null);
+  assert.equal(round1(46.283950617), 46.3);
+  assert.equal(money(null), 'N/A');
+  assert.equal(money(0), '$0');
+  assert.equal(formatTime('2026-12-29T22:30:00Z', 'Asia/Beirut'), '00:30');
+  assert.equal(formatTime('2026-12-29T22:30:00Z', 'not/a-zone').length, 5);
+});
+
+test('home page demo data: sources add up to demand and the battery only shaves the evening peak', () => {
+  const day = demoDay();
+  day.forEach((hour, index) => {
+    assert.ok(Math.abs(hour.solar + hour.battery + hour.grid - hour.demand) < 1e-9);
+    assert.ok(hour.grid >= 0 && hour.batteryPct >= 19.999 && hour.batteryPct <= 100);
+    assert.ok(hour.battery === 0 || (index >= 17 && index < 22));
+  });
+  assert.ok(day[16].batteryPct > 60 && day[17].battery > 0 && day[23].batteryPct < 21);
+  assert.ok(demoWeek().every((item) => item.cost < item.costGridOnly));
 });

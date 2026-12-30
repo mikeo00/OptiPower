@@ -92,12 +92,10 @@ test('buildFacilityLiveEstimate isolates PENDING provider and preserves provider
   assert.equal(approvedEstimate.current.providerAvailable, true);
   assert.equal(approvedEstimate.current.unservedKw, 0);
   assert.equal(approvedEstimate.hourly.length, 24);
-  // The 24h forecast loop must NOT overwrite the live provider battery SoC with tomorrow's projected SoC
-  const liveProviderBatterySoc = approvedFacility.provider.supplyAssets[0].batteryChargePct;
-  assert.ok(
-    Math.abs(liveProviderBatterySoc - approvedEstimate.current.providerBatterySocPct) < 0.01,
-    `Expected live provider battery SoC (${liveProviderBatterySoc}) to match current 10-min step (${approvedEstimate.current.providerBatterySocPct})`
-  );
+  // The current charge is one 10-minute step from the saved one, not tomorrow's projection, and an estimate saves nothing.
+  assert.equal(approvedFacility.provider.supplyAssets[0].batteryChargePct, 60);
+  const oneStepPct = approvedEstimate.current.providerBatteryKw / 6 / 0.9 / 160 * 100; // discharging loses 10%
+  assert.ok(Math.abs(approvedEstimate.current.providerBatterySocPct - (60 - oneStepPct)) < 0.01, `Expected one step below 60%, got ${approvedEstimate.current.providerBatterySocPct}%`);
 });
 
 test('NATURAL_GAS_GENERATOR & EQUIPMENT_LOAD asset creation succeeds and GET /optimization respects APPROVED provider', async () => {

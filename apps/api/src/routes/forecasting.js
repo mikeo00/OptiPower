@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { asyncHandler, httpError } from '../lib/http.js';
 import { enqueueJob, QUEUES } from '../lib/jobQueue.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
-import { aggregateMeasurements, FORECAST_ALGORITHMS } from '../services/forecastingEngine.js';
+import { facilityScope, requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+import { computeErrors, FORECAST_ALGORITHMS, getBucketKey, loadHistory } from '../services/forecastingEngine.js';
 
 export const forecastingRouter = Router();
 
@@ -23,11 +23,8 @@ forecastingRouter.get(
   '/',
   requireRole('OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN'),
   asyncHandler(async (req, res) => {
-    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
-    const isProvider = org?.kind === 'PROVIDER';
-    const facilityWhere = isProvider
-      ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
-      : { organizationId: req.tenant.organizationId };
+    const facilityWhere = facilityScope(req.tenant);
+    const isProvider = req.tenant.kind === 'PROVIDER';
     const facilityId = typeof req.query.facilityId === 'string' && req.query.facilityId !== 'all'
       ? req.query.facilityId
       : undefined;
@@ -105,13 +102,10 @@ forecastingRouter.post(
       throw httpError(400, 'INVALID_FORECAST_REQUEST', 'Provide valid forecasting parameters');
     }
 
-    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
     const facility = await prisma.facility.findFirst({
       where: {
         id: parsed.data.facilityId,
-        ...(org?.kind === 'PROVIDER'
-          ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
-          : { organizationId: req.tenant.organizationId }),
+        ...facilityScope(req.tenant),
       },
       select: { id: true, name: true, organizationId: true },
     });
@@ -171,19 +165,12 @@ forecastingRouter.post(
       return;
     }
 
-    const start = run.points[0].targetAt;
-    const end = new Date(run.points[run.points.length - 1].targetAt.getTime() + 24 * 60 * 60 * 1000);
-    const measurements = await prisma.energyMeasurement.findMany({
-      where: {
-        organizationId: req.tenant.organizationId,
-        facilityId: run.facilityId,
-        dataSource: { not: 'SIMULATED' },
-        recordedAt: { gte: start, lte: end },
-      },
-      orderBy: { recordedAt: 'asc' },
+    // The bucket in progress is not final, so it is not compared yet.
+    const { buckets } = await loadHistory({
+      facilityId: run.facilityId,
+      granularity: run.granularity,
+      since: new Date(getBucketKey(run.points[0].targetAt, run.granularity)),
     });
-
-    const buckets = aggregateMeasurements(measurements, run.granularity);
     const bucketMap = new Map(buckets.map((b) => [b.timestamp, b]));
 
     let matchedPoints = 0;
@@ -192,11 +179,7 @@ forecastingRouter.post(
     const preds = [];
 
     for (const pt of run.points) {
-      const key = new Date(pt.targetAt);
-      if (run.granularity === 'DAILY') key.setUTCHours(0, 0, 0, 0);
-      else if (run.granularity === 'TEN_MINUTES') key.setUTCMinutes(Math.floor(key.getUTCMinutes() / 10) * 10, 0, 0);
-      else key.setUTCMinutes(0, 0, 0);
-      const bucket = bucketMap.get(key.toISOString());
+      const bucket = bucketMap.get(getBucketKey(pt.targetAt, run.granularity));
       if (bucket) {
         matchedPoints += 1;
         actuals.push(bucket.actualKwh);
@@ -214,27 +197,12 @@ forecastingRouter.post(
     }
 
     if (updates.length) {
-      let absSum = 0;
-      let pctSum = 0;
-      let pctCount = 0;
-      let sqSum = 0;
-      for (let i = 0; i < actuals.length; i += 1) {
-        const err = Math.abs(actuals[i] - preds[i]);
-        absSum += err;
-        sqSum += err * err;
-        if (actuals[i] > 0.01) {
-          pctSum += (err / actuals[i]) * 100;
-          pctCount += 1;
-        }
-      }
       await prisma.$transaction([
         ...updates,
         prisma.forecastRun.update({
           where: { id: run.id },
           data: {
-            maeKwh: Math.round((absSum / actuals.length) * 100) / 100,
-            mapePct: pctCount ? Math.round((pctSum / pctCount) * 100) / 100 : null,
-            rmseKwh: Math.round(Math.sqrt(sqSum / actuals.length) * 100) / 100,
+            ...computeErrors(actuals, preds),
           },
         }),
       ]);

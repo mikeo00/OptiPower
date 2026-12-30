@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import logo from '../assets/logo.png';
 import { Icon } from '../components/Icon.jsx';
 import { Badge, Button, Drawer, EmptyState, IconButton, Popover, Select, Skeleton } from '../components/ui/index.jsx';
@@ -8,6 +7,7 @@ import { navSections, routeDetails } from '../lib/navigation.js';
 import { apiRequest } from '../lib/api.js';
 import { FacilityContext } from '../lib/FacilityContext.jsx';
 import { useLocale } from '../lib/LocaleContext.jsx';
+import { usePolling, useSocketEvents } from '../lib/live.js';
 
 const roleLabels = { OWNER: 'Owner', MANAGER: 'Manager', ANALYST: 'Analyst', TECHNICIAN: 'Technician', SUPPORT: 'Support' };
 
@@ -106,21 +106,12 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
     return () => { cancelled = true; };
   }, [organization?.id]);
 
-  useEffect(() => {
-    if (!organization?.id) return undefined;
-    let cancelled = false;
-    const loadInbox = () => {
-      apiRequest('/alerts?unreadOnly=true&limit=5')
-        .then((res) => { if (!cancelled) setInbox({ alerts: res.alerts ?? [], unreadCount: res.unreadCount ?? 0 }); })
-        .catch(() => {});
-    };
-    loadInbox();
-    const socket = io({ withCredentials: true, reconnection: true, reconnectionDelay: 2000 });
-    socket.on('alert:created', loadInbox);
-    socket.on('alert:updated', loadInbox);
-    const pollId = globalThis.setInterval(loadInbox, 30_000);
-    return () => { cancelled = true; globalThis.clearInterval(pollId); socket.disconnect(); };
-  }, [organization?.id]);
+  const loadInbox = useCallback(() => apiRequest('/alerts?unreadOnly=true&limit=5')
+    .then((res) => setInbox({ alerts: res.alerts ?? [], unreadCount: res.unreadCount ?? 0 }))
+    .catch(() => {}), []);
+  useEffect(() => { loadInbox(); }, [loadInbox]);
+  useSocketEvents({ 'alert:created': loadInbox, 'alert:updated': loadInbox });
+  usePolling(loadInbox, 60_000);
 
   async function chooseOrganization(event) {
     const id = event.target.value;
@@ -174,7 +165,7 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
         </div>
       </header>
       <main className="page-content">
-        <div className="page-context"><div className="context-status"><Badge tone="muted" dot>{t('SECURE SESSION')}</Badge>{serviceState === 'checking' ? <span className="service-checking"><Skeleton className="status-skeleton" /> {t('Checking API and database')}</span> : <Badge tone={serviceState === 'connected' ? 'green' : 'amber'} dot>{t(serviceState === 'connected' ? 'API and database connected' : 'API or database unavailable')}</Badge>}{serviceState === 'unavailable' && <Button variant="plain" size="sm" onClick={checkService}>{locale === 'ar' ? 'إعادة المحاولة' : 'Retry'}</Button>}</div><span className="context-workspace">{organization?.name} <span className="context-divider">/</span> {facility?.name ?? (facilitiesState === 'ready' ? (locale === 'ar' ? 'لا توجد منشآت' : 'No facilities yet') : (locale === 'ar' ? 'جارٍ تحميل المنشآت…' : 'Loading facilities…'))}</span></div>
+        <div className="page-context"><div className="context-status"><Badge tone="muted" dot>{t('SECURE SESSION')}</Badge>{serviceState === 'checking' ? <span className="service-checking"><Skeleton className="status-skeleton" /> {t('Checking API and database')}</span> : <Badge tone={serviceState === 'connected' ? 'green' : 'amber'} dot>{t(serviceState === 'connected' ? 'API and database connected' : 'API or database unavailable')}</Badge>}{serviceState === 'unavailable' && <Button variant="plain" size="sm" onClick={checkService}>{locale === 'ar' ? 'إعادة المحاولة' : 'Retry'}</Button>}</div><span className="context-workspace">{organization?.name} <span className="context-divider">/</span> {facility?.name ?? (facilities.length ? t('All facilities') : t(facilityOptions[0].label))}</span></div>
         <FacilityContext.Provider value={{ facilityId, setFacilityId: selectFacility }}>{children}</FacilityContext.Provider>
       </main>
     </div>

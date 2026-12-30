@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   DataTable,
   Modal,
   Select,
@@ -10,6 +11,7 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { round1 } from '../lib/format.js';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
 const PROVIDER_SOURCE_OPTIONS = [
@@ -44,6 +46,7 @@ export function ProviderPage({ role, onNotify }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
+  const [confirm, setConfirm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [serviceCities, setServiceCities] = useState([]);
   const [serviceCitySearch, setServiceCitySearch] = useState('');
@@ -80,18 +83,22 @@ export function ProviderPage({ role, onNotify }) {
     message: '',
   });
 
-  const loadProvider = useCallback(async () => {
+  // Saving one form must not throw away unsaved edits in the other, so each save names the form to refresh.
+  const loadProvider = useCallback(async (refreshForm) => {
     setError('');
     try {
       const res = await apiRequest('/providers/dashboard');
       setData(res);
-      setServiceCities(res.provider?.serviceCities ?? []);
-      setProviderAssets(Array.isArray(res.provider?.supplyAssets) ? res.provider.supplyAssets.map((asset, index) => ({
+      if (refreshForm === 'all' || refreshForm === 'cities') setServiceCities(res.provider?.serviceCities ?? []);
+      if (refreshForm === 'all' || refreshForm === 'assets') setProviderAssets(Array.isArray(res.provider?.supplyAssets) ? res.provider.supplyAssets.map((asset, index) => ({
         ...asset,
+        ...(asset.batteryChargePct != null ? { batteryChargePct: round1(asset.batteryChargePct) } : {}),
+        ...(asset.fuelLevelLitres != null ? { fuelLevelLitres: round1(asset.fuelLevelLitres) } : {}),
         ...(asset.assetType === 'SOLAR_PANELS' ? {
           panelRatingKw: asset.panelRatingKw ?? 0.55,
           panelCount: asset.panelCount ?? Math.max(1, Math.round(Number(asset.capacityKw || 0) / Number(asset.panelRatingKw || 0.55))),
         } : {}),
+        loaded: asset,
         formKey: `provider-source-${index}`,
       })) : []);
       const estimateResults = await Promise.allSettled((res.connectedFacilities ?? []).map(async (facility) => ({
@@ -113,7 +120,7 @@ export function ProviderPage({ role, onNotify }) {
     try {
       await apiRequest('/providers/service-areas', { method: 'PATCH', body: { cities: serviceCities } });
       onNotify?.('Provider service cities updated.');
-      await loadProvider();
+      await loadProvider('cities');
     } catch (cause) {
       setError(cause.message || 'Unable to update provider service cities.');
     } finally {
@@ -145,13 +152,17 @@ export function ProviderPage({ role, onNotify }) {
     setSaving(true);
     setError('');
     try {
-      const assets = providerAssets.map(({ formKey: _formKey, ...asset }) => ({
+      // Charge and fuel keep moving on the server, so they are sent only when edited here.
+      const edited = (asset, loaded, level) => (loaded?.id || loaded?.name === asset.name) && loaded?.[level] != null && round1(loaded[level]) === asset[level] ? undefined : asset[level];
+      const assets = providerAssets.map(({ formKey: _formKey, loaded, ...asset }) => ({
         ...asset,
+        batteryChargePct: edited(asset, loaded, 'batteryChargePct'),
+        fuelLevelLitres: edited(asset, loaded, 'fuelLevelLitres'),
         serviceLifeYears: Number(asset.serviceLifeYears ?? (asset.assetType === 'BATTERY_STORAGE' ? 10 : asset.assetType === 'GRID_CONNECTION' ? 30 : 25)),
       }));
       await apiRequest('/providers/supply-assets', { method: 'PATCH', body: { assets } });
       onNotify?.('Provider supply assets updated.');
-      await loadProvider();
+      await loadProvider('assets');
     } catch (cause) {
       setError(cause.message || 'Unable to save provider supply assets.');
     } finally {
@@ -160,7 +171,7 @@ export function ProviderPage({ role, onNotify }) {
   }
 
   useEffect(() => {
-    loadProvider();
+    loadProvider('all');
   }, [loadProvider]);
 
   async function createPlan(event) {
@@ -272,6 +283,12 @@ export function ProviderPage({ role, onNotify }) {
     }
   }
 
+  async function confirmPending() {
+    const { run } = confirm;
+    setConfirm(null);
+    await run();
+  }
+
   async function deletePlan(planId) {
     try {
       await apiRequest(`/providers/tariffs/${planId}`, { method: 'DELETE' });
@@ -285,8 +302,8 @@ export function ProviderPage({ role, onNotify }) {
   const connected = data?.connectedFacilities ?? [];
   const mapPins = spreadMapPositions(connected);
   const invoices = data?.invoices ?? [];
-  const isPaidForMonth = (facilityId, month = currentMonth) =>
-    invoices.some((inv) => inv.facilityId === facilityId && inv.billingMonth === month && inv.status === 'PAID');
+  const invoiceForMonth = (facilityId, month = currentMonth) =>
+    invoices.find((inv) => inv.facilityId === facilityId && inv.billingMonth === month);
 
   return (
     <div className="module-page" style={{ display: 'grid', gap: 16 }}>
@@ -299,7 +316,7 @@ export function ProviderPage({ role, onNotify }) {
               Approve customer grid connections, view connected organizations on the grid map, send grid notifications, and issue monthly checks.
             </p>
           </div>
-          {canManage && !error && (
+          {canManage && data && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {connected.length > 0 && (
                 <>
@@ -316,7 +333,7 @@ export function ProviderPage({ role, onNotify }) {
 
       {loading ? (
         <Skeleton className="chart-skeleton" />
-      ) : error ? null : (
+      ) : !data ? null : (
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
             <Card style={{ padding: 16 }}>
@@ -394,7 +411,7 @@ export function ProviderPage({ role, onNotify }) {
                         {!providerCanServe && <small style={{ color: '#b42318', maxWidth: 220, textAlign: 'right' }}>The plan reserves {reservationKw.toFixed(1)} kW; only {remainingKw.toFixed(1)} kW firm provider capacity is free. Add supply capacity, choose a smaller plan, or reject.</small>}
                         <div style={{ display: 'flex', gap: 8 }}>
                           <Button size="sm" variant="primary" disabled={!providerCanServe} onClick={() => reviewConnection(c.id, 'APPROVED')}>Accept</Button>
-                          <Button size="sm" variant="plain" onClick={() => reviewConnection(c.id, 'REJECTED')}>Reject</Button>
+                          <Button size="sm" variant="plain" onClick={() => setConfirm({ title: 'Reject this request?', description: `${c.organizationName} will be told that ${c.name} cannot connect.`, label: 'Reject request', run: () => reviewConnection(c.id, 'REJECTED') })}>Reject</Button>
                         </div>
                       </div>;
                     },
@@ -451,7 +468,7 @@ export function ProviderPage({ role, onNotify }) {
                 </>}
                 <Button variant="plain" onClick={() => setProviderAssets((current) => current.filter((_, i) => i !== index))}>{t('Remove')}</Button>
               </div>)}
-              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>{t('Enter provider battery energy capacity and current charge so the scenario can model its available energy. Shared battery dispatch across multiple facilities is still not allocated by this estimate.')}</p>
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>{t('Enter provider battery energy capacity and current charge so the scenario can model its available energy. Shared supply is split between approved facilities in proportion to the capacity each one reserves.')}</p>
               <div><Button variant="primary" type="submit" disabled={saving}>{saving ? (locale === 'ar' ? 'جارٍ الحفظ…' : 'Saving…') : t('Save supply assets')}</Button></div>
             </form>
           </Card>
@@ -499,8 +516,8 @@ export function ProviderPage({ role, onNotify }) {
                   label: '',
                   render: (c) => canManage ? (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {isPaidForMonth(c.id) ? (
-                        <Badge tone="success">Paid ({currentMonth})</Badge>
+                      {invoiceForMonth(c.id) ? (
+                        <Badge tone={invoiceForMonth(c.id).status === 'PAID' ? 'success' : 'warning'}>{invoiceForMonth(c.id).status} ({currentMonth})</Badge>
                       ) : (
                         <Button size="sm" variant="primary" onClick={() => openInvoiceModal(c)}>Issue check</Button>
                       )}
@@ -557,7 +574,7 @@ export function ProviderPage({ role, onNotify }) {
                 {
                   key: 'action',
                   label: '',
-                  render: (p) => isOwner ? <Button size="sm" variant="plain" onClick={() => deletePlan(p.id)}>Delete</Button> : null,
+                  render: (p) => isOwner ? <Button size="sm" variant="plain" onClick={() => setConfirm({ title: 'Delete this tariff plan?', description: `${p.name} will be removed for good.`, label: 'Delete plan', run: () => deletePlan(p.id) })}>Delete</Button> : null,
                 },
               ]}
               rows={data?.tariffPlans ?? []}
@@ -568,7 +585,9 @@ export function ProviderPage({ role, onNotify }) {
         </>
       )}
 
-      <Modal open={modalOpen} title="Create Provider Tariff Plan" onClose={() => setModalOpen(false)}>
+      <ConfirmDialog open={Boolean(confirm)} title={confirm?.title} description={confirm?.description} confirmLabel={confirm?.label} onClose={() => setConfirm(null)} onConfirm={confirmPending} />
+
+      <Modal error={error} open={modalOpen} title="Create Provider Tariff Plan" onClose={() => setModalOpen(false)}>
         <form onSubmit={createPlan} style={{ display: 'grid', gap: 12 }}>
           <TextInput label="Plan name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
@@ -593,7 +612,7 @@ export function ProviderPage({ role, onNotify }) {
         </form>
       </Modal>
 
-      <Modal open={invoiceOpen} title="Issue Monthly Electricity Check" onClose={() => setInvoiceOpen(false)}>
+      <Modal error={error} open={invoiceOpen} title="Issue Monthly Electricity Check" onClose={() => setInvoiceOpen(false)}>
         <form onSubmit={issueInvoice} style={{ display: 'grid', gap: 12 }}>
           <Select
             label="Connected facility"
@@ -615,9 +634,9 @@ export function ProviderPage({ role, onNotify }) {
             value={invoiceForm.billingMonth}
             onChange={(e) => setInvoiceForm({ ...invoiceForm, billingMonth: e.target.value })}
           />
-          {isPaidForMonth(invoiceForm.facilityId, invoiceForm.billingMonth) && (
+          {invoiceForMonth(invoiceForm.facilityId, invoiceForm.billingMonth) && (
             <p className="form-error" role="alert">
-              A monthly check for this facility and month ({invoiceForm.billingMonth}) has already been paid.
+              A monthly check for this facility and month ({invoiceForm.billingMonth}) has already been issued.
             </p>
           )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
@@ -627,14 +646,14 @@ export function ProviderPage({ role, onNotify }) {
           <TextInput label="Note (optional)" value={invoiceForm.note} onChange={(e) => setInvoiceForm({ ...invoiceForm, note: e.target.value })} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button variant="secondary" onClick={() => setInvoiceOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={saving || isPaidForMonth(invoiceForm.facilityId, invoiceForm.billingMonth)}>
+            <Button type="submit" variant="primary" disabled={saving || Boolean(invoiceForMonth(invoiceForm.facilityId, invoiceForm.billingMonth))}>
               {saving ? 'Issuing…' : 'Issue check'}
             </Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={notifyOpen} title="Send Grid Notification to Customers" onClose={() => setNotifyOpen(false)}>
+      <Modal error={error} open={notifyOpen} title="Send Grid Notification to Customers" onClose={() => setNotifyOpen(false)}>
         <form onSubmit={sendGridNotification} style={{ display: 'grid', gap: 12 }}>
           <Select
             label="Target facility"

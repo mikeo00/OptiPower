@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { io } from 'socket.io-client';
 import {
   Area,
   Bar,
@@ -23,6 +22,7 @@ import {
   Skeleton,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useLatestLoad, useSocketEvents } from '../lib/live.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
@@ -64,41 +64,37 @@ export function ForecastingPage({ role, onNotify }) {
 
   useEffect(() => { if (sharedFacilityId && !new globalThis.URLSearchParams(window.location.search).has('facilityId')) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
+  const beginForecasts = useLatestLoad();
   const loadForecasts = useCallback(async () => {
+    const isCurrent = beginForecasts();
     setError('');
     try {
       const params = new globalThis.URLSearchParams({ facilityId, granularity }).toString();
       const res = await apiRequest(`/forecasting?${params}`);
+      if (!isCurrent()) return;
       setData(res);
       setSelectedRunId((prev) => {
         if (prev && res.runs?.some((r) => r.id === prev)) return prev;
         return res.runs?.[0]?.id ?? '';
       });
     } catch (cause) {
-      setError(cause.message || 'Unable to load forecasting data.');
+      if (isCurrent()) setError(cause.message || 'Unable to load forecasting data.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [facilityId, granularity]);
+  }, [facilityId, granularity, beginForecasts]);
 
   useEffect(() => {
     setLoading(true);
     loadForecasts();
   }, [loadForecasts]);
 
-  useEffect(() => {
-    const socket = io({
-      withCredentials: true,
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1500,
-    });
-    socket.on('forecast:completed', (event) => {
+  useSocketEvents({
+    'forecast:completed': (event) => {
       onNotify?.(`Forecast completed (${event.origin}): ${event.forecastedTotalKwh} kWh`);
       loadForecasts();
-    });
-    return () => socket.disconnect();
-  }, [loadForecasts, onNotify]);
+    },
+  });
 
   const activeRun = useMemo(
     () => data?.runs?.find((r) => r.id === selectedRunId) ?? data?.runs?.[0] ?? null,
@@ -201,10 +197,10 @@ export function ForecastingPage({ role, onNotify }) {
       <Card style={{ padding: 18 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
-            <Badge tone="warning" dot>MEASURED HISTORY REQUIRED</Badge>
+            <Badge tone="warning" dot>SAVED HISTORY REQUIRED</Badge>
             <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>{t('Energy Consumption Forecasting')}</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
-              {t('Baseline and smoothing forecasts trained on recorded meter readings. Synthetic profile forecasts are disabled.')}
+              {t('Forecasts are trained on the saved history: meter readings where they exist, otherwise estimates modelled from equipment and weather.')}
             </p>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
@@ -250,7 +246,7 @@ export function ForecastingPage({ role, onNotify }) {
           <EmptyState
             icon="forecasting"
             title="No forecasts generated yet"
-            description="No data-backed forecast is available. New forecasts require enough non-simulated historical readings for the selected interval."
+            description="No forecast is available. A new forecast needs enough saved history (metered or modelled) for the selected interval."
             action={canRun && data?.facilities?.length ? <Button variant="primary" onClick={runForecast}>Run first forecast</Button> : null}
           />
         </Card>
@@ -290,9 +286,9 @@ export function ForecastingPage({ role, onNotify }) {
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Forecasted energy cost</span>
-              <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>${activeRun.forecastedCostUsd ?? '—'}</h2>
+              <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>{activeRun.forecastedCostUsd == null ? '—' : `$${activeRun.forecastedCostUsd}`}</h2>
               <small style={{ color: 'var(--muted)' }}>
-                At ${activeRun.assumptions?.tariffRateUsdPerKwh ?? 0.14}/kWh facility tariff
+                {activeRun.assumptions?.tariffRateUsdPerKwh == null ? 'Rate not recorded' : `At $${activeRun.assumptions.tariffRateUsdPerKwh}/kWh ${activeRun.assumptions.tariffIsDefault ? '(app default, this facility’s tariff has no price)' : 'average tariff'}`}{activeRun.assumptions?.purchasedSharePct != null && ` · ${activeRun.assumptions.purchasedSharePct}% of energy is bought`}
               </small>
             </Card>
             <Card style={{ padding: 16 }}>

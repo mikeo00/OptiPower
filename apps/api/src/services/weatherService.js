@@ -1,5 +1,7 @@
 const weatherCache = new Map();
 const CACHE_MS = 10 * 60 * 1000;
+const STALE_MS = 24 * 60 * 60 * 1000;
+const MAX_CACHED_LOCATIONS = 500;
 
 async function fetchJson(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
@@ -23,6 +25,18 @@ export async function searchWeatherLocations(query) {
   }));
 }
 
+// During an outage, a forecast fetched in the last 24 hours still describes the current hour.
+function currentHourFromForecast(cached) {
+  if (!cached || Date.now() - cached.fetchedAt > STALE_MS) return null;
+  const { data } = cached;
+  const time = new Date(Date.now() + Number(data.utc_offset_seconds || 0) * 1000).toISOString().slice(0, 16);
+  const index = data.hourly?.time?.findIndex((hour) => hour.slice(0, 13) === time.slice(0, 13)) ?? -1;
+  if (index < 0) return null;
+  const current = { time };
+  for (const [field, values] of Object.entries(data.hourly)) if (field !== 'time') current[field] = values[index];
+  return { ...data, current };
+}
+
 export async function getWeatherForecast({ latitude, longitude, timeZone = 'UTC' }) {
   const key = `${latitude.toFixed(3)}:${longitude.toFixed(3)}:${timeZone}`;
   const cached = weatherCache.get(key);
@@ -37,7 +51,16 @@ export async function getWeatherForecast({ latitude, longitude, timeZone = 'UTC'
     current: 'temperature_2m,relative_humidity_2m,cloud_cover,shortwave_radiation,is_day,weather_code',
     hourly: 'temperature_2m,relative_humidity_2m,cloud_cover,shortwave_radiation,is_day,weather_code',
   }).toString();
-  const data = await fetchJson(url);
+  let data;
+  try {
+    data = await fetchJson(url);
+  } catch (error) {
+    const saved = currentHourFromForecast(cached);
+    if (!saved) throw error;
+    return saved;
+  }
+  weatherCache.delete(key);
   weatherCache.set(key, { fetchedAt: Date.now(), data });
+  if (weatherCache.size > MAX_CACHED_LOCATIONS) weatherCache.delete(weatherCache.keys().next().value);
   return data;
 }

@@ -59,3 +59,16 @@ test('buildReportPdfBuffer produces a valid PDF 1.4 buffer', () => {
   assert.ok(text.startsWith('%PDF-1.4'));
   assert.ok(text.includes('%%EOF'));
 });
+
+test('a report longer than one page keeps every row in the PDF', () => {
+  const rows = Array.from({ length: 150 }, (_, index) => ({ Row: `row-${index}` }));
+  const pdf = buildReportPdfBuffer({ title: 'Long', subtitle: 'Report', columns: ['Row'], rows }).toString('latin1');
+  assert.ok((pdf.match(/\/Type \/Page\b/g) ?? []).length > 1);
+  assert.ok(rows.every((row) => pdf.includes(`(${row.Row})`)));
+});
+
+test('sensor readings without a grid value do not get classified as grid imports', () => {
+  const normalized = telemetryProviders.SENSOR.normalize({ consumptionKwh: 10, powerDemandKw: 60 });
+  assert.equal(normalized.gridImportKw, 0);
+  assert.equal(normalized.sourceBreakdownComplete, false);
+});

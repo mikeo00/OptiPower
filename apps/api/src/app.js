@@ -24,22 +24,14 @@ import { auditLogsRouter } from './routes/auditLogs.js';
 import { providersRouter } from './routes/providers.js';
 import { weatherRouter } from './routes/weather.js';
 import { openApiSpec } from './docs/openapi.js';
-import { QUEUES, registerLocalJobHandler } from './lib/jobQueue.js';
-import { executeForecastRun } from './services/forecastingEngine.js';
-import { executeOptimizationRun } from './services/optimizationEngine.js';
-import { executeReportJob } from './services/reportService.js';
+import { registerLocalJobHandler } from './lib/jobQueue.js';
+import { JOB_HANDLERS } from './services/jobs.js';
 
-registerLocalJobHandler(QUEUES.FORECASTING, ({ forecastRunId }, ctx) =>
-  executeForecastRun(forecastRunId, ctx)
-);
-registerLocalJobHandler(QUEUES.OPTIMIZATION, ({ optimizationRunId }, ctx) =>
-  executeOptimizationRun(optimizationRunId, ctx)
-);
-registerLocalJobHandler(QUEUES.REPORTS, ({ reportId }, ctx) =>
-  executeReportJob(reportId, ctx)
-);
+for (const [queueName, handler] of Object.entries(JOB_HANDLERS)) registerLocalJobHandler(queueName, handler);
 
 export const app = express();
+// Rate limits need the visitor's address, not the address of the proxy in front of the API.
+app.set('trust proxy', env.TRUST_PROXY);
 app.use(helmet());
 app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
 app.use(express.json({ limit: '1mb' }));

@@ -359,6 +359,8 @@ model EnergyMeasurement {
   generatorKw    Float          @default(0)
   batteryDischargeKw Float?
   unservedKw     Float          @default(0)
+  providerSupplyKw Float?
+  purchasedKw    Float?
   sourceBreakdownComplete Boolean @default(false)
   batterySocPct  Float?
   gridImportKw   Float          @default(0)
@@ -370,7 +372,7 @@ model EnergyMeasurement {
   facility       Facility       @relation(fields: [facilityId], references: [id], onDelete: Cascade)
   asset          EnergyAsset?   @relation(fields: [assetId], references: [id], onDelete: SetNull)
 
-  @@index([organizationId, facilityId, recordedAt])
+  @@index([facilityId, recordedAt])
   @@index([assetId, recordedAt])
 }
 
@@ -500,7 +502,7 @@ model OptimizationRecommendation {
   status              RecommendationStatus @default(PENDING)
   reviewedById        String?
   reviewedAt          DateTime?
-    workSummary         String?
+  workSummary         String?
   reviewNote          String?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt

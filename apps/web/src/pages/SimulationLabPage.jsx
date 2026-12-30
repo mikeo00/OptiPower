@@ -65,11 +65,7 @@ export function SimulationLabPage({ role }) {
   }, [facilityId]);
 
   const facility = facilities.find((item) => item.id === facilityId);
-  const batteries = assets.filter((asset) => asset.assetType === 'BATTERY_STORAGE' && !['OFFLINE', 'FAULT'].includes(asset.status));
-  const batteryCapacityKwh = batteries.reduce((sum, asset) => sum + Number(asset.metadata?.energyCapacityKwh || 0), 0);
-  const initialSoc = batteryCapacityKwh > 0
-    ? batteries.reduce((sum, asset) => sum + Number(asset.metadata?.energyCapacityKwh || 0) * Number(asset.batteryChargePct || 0), 0) / batteryCapacityKwh
-    : null;
+  const batteries = assets.filter((asset) => asset.assetType === 'BATTERY_STORAGE' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status));
 
   async function runSimulation() {
     if (!facilityId || !startAt) return;
@@ -79,7 +75,8 @@ export function SimulationLabPage({ role }) {
     setRows([]);
     const total = Math.min(96, Math.max(1, Math.round(Number(durationHours) * 60 / Number(intervalMinutes))));
     setProgress({ done: 0, total });
-    let batterySocPct = initialSoc;
+    // The first interval starts from the charge the server has saved for every connected battery.
+    let batterySocPct = null;
     const start = new Date(startAt);
     try {
       for (let index = 0; index < total; index += 1) {
@@ -108,7 +105,7 @@ export function SimulationLabPage({ role }) {
         setRows((current) => [...current, {
           label: new Date(measurement.recordedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
           demandKw: Number(result.requestedDemandKw ?? measurement.powerDemandKw),
-          servedKw: Math.max(0, Number(measurement.powerDemandKw) - Number(result.unservedKw || 0)),
+          servedKw: Number(measurement.powerDemandKw),
           solarKw: Number(measurement.renewableKw),
           generatorKw: Number(measurement.generatorKw),
           gridKw: Number(measurement.gridImportKw),

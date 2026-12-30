@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import {
   Badge,
   Button,
@@ -12,6 +11,7 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useLatestLoad, useSocketEvents } from '../lib/live.js';
 
 const STATUS_TONE = {
   OPEN: 'danger',
@@ -67,35 +67,41 @@ export function SupportPage({ role, onNotify }) {
     setModalOpen(true);
   }, [location.state]);
 
+  const beginTickets = useLatestLoad();
   const loadTickets = useCallback(async () => {
+    const isCurrent = beginTickets();
     setError('');
     try {
       const params = statusFilter !== 'all' ? `?status=${statusFilter}` : '';
       const res = await apiRequest(`/support/tickets${params}`);
+      if (!isCurrent()) return;
       setData(res);
       setSelectedTicketId((prev) => {
         if (prev && res.tickets?.some((t) => t.id === prev)) return prev;
         return res.tickets?.[0]?.id ?? '';
       });
     } catch (cause) {
-      setError(cause.message || 'Unable to load support tickets.');
+      if (isCurrent()) setError(cause.message || 'Unable to load support tickets.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, beginTickets]);
 
+  const beginTicketDetail = useLatestLoad();
   const loadTicketDetail = useCallback(async (ticketId) => {
+    const isCurrent = beginTicketDetail();
     if (!ticketId) {
       setActiveTicket(null);
       return;
     }
     try {
       const res = await apiRequest(`/support/tickets/${ticketId}`);
+      if (!isCurrent()) return;
       setActiveTicket(res.ticket);
     } catch (cause) {
-      setError(cause.message || 'Unable to load ticket conversation.');
+      if (isCurrent()) setError(cause.message || 'Unable to load ticket conversation.');
     }
-  }, []);
+  }, [beginTicketDetail]);
 
   useEffect(() => {
     setLoading(true);
@@ -106,24 +112,17 @@ export function SupportPage({ role, onNotify }) {
     loadTicketDetail(selectedTicketId);
   }, [selectedTicketId, loadTicketDetail]);
 
-  useEffect(() => {
-    const socket = io({
-      withCredentials: true,
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1500,
-    });
-    socket.on('support:ticket_created', () => loadTickets());
-    socket.on('support:ticket_updated', (ticket) => {
+  useSocketEvents({
+    'support:ticket_created': () => loadTickets(),
+    'support:ticket_updated': (ticket) => {
       loadTickets();
       if (ticket.id === selectedTicketId) loadTicketDetail(ticket.id);
-    });
-    socket.on('support:message', (payload) => {
+    },
+    'support:message': (payload) => {
       loadTickets();
       if (payload.ticketId === selectedTicketId) loadTicketDetail(payload.ticketId);
-    });
-    return () => socket.disconnect();
-  }, [loadTickets, loadTicketDetail, selectedTicketId]);
+    },
+  });
 
   async function createTicket(event) {
     event.preventDefault();
@@ -204,7 +203,7 @@ export function SupportPage({ role, onNotify }) {
       <Card style={{ padding: 18 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
-            <Badge tone="success" dot>MILESTONE 11 · SUPPORT & OPERATIONS</Badge>
+            <Badge tone="success" dot>SUPPORT & OPERATIONS</Badge>
             <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Support Center & Live Chat</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
               Tenant-isolated support tickets, real-time messaging, assignment tracking, and operational alert logs.
@@ -376,7 +375,7 @@ export function SupportPage({ role, onNotify }) {
         </Card>
       )}
 
-      <Modal open={modalOpen} title="New Support Ticket" onClose={() => setModalOpen(false)}>
+      <Modal error={error} open={modalOpen} title="New Support Ticket" onClose={() => setModalOpen(false)}>
         <form onSubmit={createTicket} style={{ display: 'grid', gap: 12 }}>
           <TextInput label="Subject" required value={ticketForm.subject} onChange={(e) => setTicketForm({ ...ticketForm, subject: e.target.value })} />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>

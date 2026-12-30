@@ -41,11 +41,9 @@ test('M12 OpenAPI spec, Swagger UI, system health, security headers, audit logs,
     assert.equal(docsRes.status, 200);
     assert.match(docsRes.text, /swagger-ui/i);
 
-    const sysRes = await request(app).get('/api/v1/health/system');
-    assert.equal(sysRes.status, 200);
-    assert.equal(sysRes.body.data.status, 'ok');
-    assert.ok(typeof sysRes.body.data.failedJobsLast24h.total === 'number');
-    assert.ok(sysRes.headers['x-content-type-options'] === 'nosniff');
+    const anonymousSysRes = await request(app).get('/api/v1/health/system');
+    assert.equal(anonymousSysRes.status, 401);
+    assert.ok(anonymousSysRes.headers['x-content-type-options'] === 'nosniff');
 
     // 2. Register Owner + invite Analyst for RBAC & AuditLog checks
     const regRes = await owner.post('/api/v1/auth/register').send({
@@ -54,6 +52,10 @@ test('M12 OpenAPI spec, Swagger UI, system health, security headers, audit logs,
       password,
       organizationName: `${marker} Org`,
     });
+    const sysRes = await owner.get('/api/v1/health/system');
+    assert.equal(sysRes.status, 200);
+    assert.equal(sysRes.body.data.status, 'ok');
+    assert.ok(typeof sysRes.body.data.failedJobsLast24h.total === 'number');
     assert.equal(regRes.status, 201);
     const csrfOwner = cookieValue(regRes, 'op_csrf');
     orgId = regRes.body.data.organization?.id ?? regRes.body.data.activeOrganizationId;

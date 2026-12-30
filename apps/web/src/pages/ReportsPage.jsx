@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { io } from 'socket.io-client';
 import {
   Bar,
   BarChart,
@@ -21,6 +20,7 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiDownload, apiRequest } from '../lib/api.js';
+import { useSocketEvents } from '../lib/live.js';
 
 const STATUS_TONE = { QUEUED: 'neutral', RUNNING: 'warning', COMPLETED: 'success', FAILED: 'danger' };
 
@@ -75,19 +75,12 @@ export function ReportsPage({ role, onNotify }) {
     loadReports();
   }, [loadReports]);
 
-  useEffect(() => {
-    const socket = io({
-      withCredentials: true,
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1500,
-    });
-    socket.on('report:completed', (event) => {
+  useSocketEvents({
+    'report:completed': (event) => {
       onNotify?.(`Report ready: ${event.title}`);
       loadReports();
-    });
-    return () => socket.disconnect();
-  }, [loadReports, onNotify]);
+    },
+  });
 
   useEffect(() => {
     const hasPending = data?.reports?.some((r) => r.status === 'QUEUED' || r.status === 'RUNNING');
@@ -201,7 +194,7 @@ export function ReportsPage({ role, onNotify }) {
       <Card style={{ padding: 18 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
-            <Badge tone="success" dot>MILESTONE 10 · REPORTS & ANALYTICS</Badge>
+            <Badge tone="success" dot>REPORTS & ANALYTICS</Badge>
             <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Reports & Export Center</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
               Asynchronous energy, cost, emissions, forecasting, and optimization reports with CSV/PDF export and recurring schedules.
@@ -266,7 +259,7 @@ export function ReportsPage({ role, onNotify }) {
               {Object.entries(activeReport.summary).map(([key, value]) => (
                 <Card key={key} style={{ padding: 14 }}>
                   <span style={{ fontSize: 12, color: 'var(--muted)' }}>{key}</span>
-                  <h2 style={{ margin: '6px 0 0', fontSize: 20 }}>{String(value)}</h2>
+                  <h2 style={{ margin: '6px 0 0', fontSize: 20 }}>{String(value ?? 'N/A')}</h2>
                 </Card>
               ))}
             </div>
@@ -343,7 +336,7 @@ export function ReportsPage({ role, onNotify }) {
         </Card>
       </div>
 
-      <Modal open={scheduleOpen} title="Schedule Recurring Report" onClose={() => setScheduleOpen(false)}>
+      <Modal error={error} open={scheduleOpen} title="Schedule Recurring Report" onClose={() => setScheduleOpen(false)}>
         <form onSubmit={createSchedule} style={{ display: 'grid', gap: 12 }}>
           <TextInput label="Schedule name" required value={scheduleForm.name} onChange={(e) => setScheduleForm({ ...scheduleForm, name: e.target.value })} />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>

@@ -25,11 +25,11 @@ const assetBaseSchema = z.object({
   facilityId: z.string().min(1),
   name: z.string().trim().min(2).max(120),
   assetType: z.enum(ASSET_TYPES),
-  status: z.enum(ASSET_STATUSES).optional().default('ONLINE'),
+  status: z.enum(ASSET_STATUSES).optional(),
   capacityKw: z.coerce.number().nonnegative().max(1_000_000).optional(),
   panelCount: z.coerce.number().int().positive().max(100_000).optional(),
   panelRatingKw: z.coerce.number().refine((value) => [0.55, 0.61, 0.73].includes(value)).optional(),
-  currentPowerKw: z.coerce.number().min(-1_000_000).max(1_000_000).optional().default(0),
+  currentPowerKw: z.coerce.number().min(-1_000_000).max(1_000_000).optional(),
   batteryChargePct: z.coerce.number().min(0).max(100).nullable().optional(),
   metadata: z.record(z.any()).nullable().optional(),
 });
@@ -256,7 +256,7 @@ assetsRouter.patch(
         throw httpError(400, 'SOLAR_CONFIGURATION_REQUIRED', 'Enter the number of panels and select a supported panel rating');
       }
       updateData.capacityKw = Number(panelCount) * Number(panelRatingKw);
-      updateData.metadata = { ...(existing.metadata ?? {}), ...(parsed.data.metadata ?? {}), panelCount: Number(panelCount), panelRatingKw: Number(panelRatingKw) };
+      updateData.metadata = { ...(parsed.data.metadata ?? existing.metadata ?? {}), panelCount: Number(panelCount), panelRatingKw: Number(panelRatingKw) };
     }
 
     const asset = await prisma.energyAsset.update({

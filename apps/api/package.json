@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/server.js",
-    "start": "node src/server.js",
-    "worker": "node src/worker.js",
+    "dev": "node --import ./src/instrument.js --watch src/server.js",
+    "start": "node --import ./src/instrument.js src/server.js",
+    "worker": "node --import ./src/instrument.js src/worker.js",
     "build": "node --check src/server.js && node --check src/app.js && node --check src/worker.js",
     "lint": "eslint src",
     "test": "node --test",
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@prisma/client": "6.12.0",
+    "@sentry/node": "^11.30.0",
     "amqplib": "^2.4.4",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -25,13 +26,13 @@
     "helmet": "^8.0.0",
     "pino": "^9.6.0",
     "pino-http": "^10.4.0",
+    "prisma": "6.12.0",
     "socket.io": "^4.8.4",
     "swagger-ui-express": "^5.0.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "eslint": "^9.21.0",
-    "prisma": "6.12.0",
     "supertest": "^7.1.4"
   }
 }

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import {
   Badge,
   Button,
@@ -12,6 +11,7 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useLatestLoad, usePolling, useSocketEvents } from '../lib/live.js';
 
 const SEVERITY_TONE = { INFO: 'neutral', WARNING: 'warning', CRITICAL: 'danger' };
 const STATUS_TONE = { OPEN: 'danger', ACKNOWLEDGED: 'warning', RESOLVED: 'success' };
@@ -41,7 +41,9 @@ export function NotificationsPage({ role, onNotify }) {
     emailRecipient: '',
   });
 
+  const beginAlerts = useLatestLoad();
   const loadAlerts = useCallback(async () => {
+    const isCurrent = beginAlerts();
     setError('');
     try {
       const params = new globalThis.URLSearchParams();
@@ -51,31 +53,22 @@ export function NotificationsPage({ role, onNotify }) {
       if (facilityFilter !== 'all') params.set('facilityId', facilityFilter);
       if (unreadOnly) params.set('unreadOnly', 'true');
       const res = await apiRequest(`/alerts?${params.toString()}`);
+      if (!isCurrent()) return;
       setData(res);
     } catch (cause) {
-      setError(cause.message || 'Unable to load notifications.');
+      if (isCurrent()) setError(cause.message || 'Unable to load notifications.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [statusFilter, severityFilter, categoryFilter, facilityFilter, unreadOnly]);
+  }, [statusFilter, severityFilter, categoryFilter, facilityFilter, unreadOnly, beginAlerts]);
 
   useEffect(() => {
     setLoading(true);
     loadAlerts();
   }, [loadAlerts]);
 
-  useEffect(() => {
-    const socket = io({
-      withCredentials: true,
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1500,
-    });
-    socket.on('alert:created', () => loadAlerts());
-    socket.on('alert:updated', () => loadAlerts());
-    const pollId = globalThis.setInterval(loadAlerts, 30_000);
-    return () => { globalThis.clearInterval(pollId); socket.disconnect(); };
-  }, [loadAlerts]);
+  useSocketEvents({ 'alert:created': loadAlerts, 'alert:updated': loadAlerts });
+  usePolling(loadAlerts, 60_000);
 
   async function createNewAlert(event) {
     event.preventDefault();
@@ -138,7 +131,7 @@ export function NotificationsPage({ role, onNotify }) {
       <Card style={{ padding: 18 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
-            <Badge tone="warning" dot>MILESTONE 9 · ALERT MANAGEMENT</Badge>
+            <Badge tone="warning" dot>ALERT MANAGEMENT</Badge>
             <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>
               Notifications & Alerts {data?.unreadCount > 0 && <Badge tone="danger">{data.unreadCount} unread</Badge>}
             </h1>
@@ -294,7 +287,7 @@ export function NotificationsPage({ role, onNotify }) {
         </div>
       )}
 
-      <Modal
+      <Modal error={error}
         open={modalOpen}
         title="Create Operational Alert"
         description="Log an alert for a facility or asset and optionally notify an email recipient."

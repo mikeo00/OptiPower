@@ -64,7 +64,7 @@ These are the electrical and energy words used in OptiPower's forms, charts, map
 | **Generator** | Equipment that produces electricity, often from diesel or another fuel. | The optimizer can model an installed, eligible generator's kW limit and an assumed fuel/operating price. A scenario is not permission or an instruction to run it. |
 | **Main Distribution Board (MDB)** | A panel that receives electricity and distributes it to downstream circuits/equipment. | A conceptual map node. It has no calculation effect by itself and does not describe breakers, phases, grounding, or circuit layout. |
 | **Energy meter / smart sensor** | A meter records electrical quantities; a sensor may report measurements or equipment conditions. | Map symbols only unless there is a real inventory record and a configured integration. In this website, a manually entered “SENSOR” reading is still unverified manual data. A line to a sensor on the map is only a visual link, not a communications or power connection. |
-| **Tariff / rate** | The price charged for energy, often in currency per kWh. | Overview estimates cost from recorded kWh and a parseable facility tariff. Forecasting may use the software's $0.14/kWh fallback when it cannot parse a tariff. Optimization has its own assumed off-peak, shoulder, and peak rates unless an approved provider tariff plan supplies rates. |
+| **Tariff / rate** | The price charged for energy, often in currency per kWh. | Overview estimates cost from recorded kWh and a parseable facility tariff. Forecasting uses a default of $0.56/kWh when it cannot read a tariff, and says so. Optimization has its own assumed off-peak, shoulder, and peak rates unless an approved provider tariff plan supplies rates. |
 | **Time-of-use (TOU) tariff** | A tariff where the price changes according to time of day or another schedule. | Optimization's three rate fields represent assumed price bands. Copy the applicable contract terms; its example defaults are not verified utility prices. |
 | **Off-peak / shoulder / peak** | Lower, middle, and higher price periods in a tariff. The precise definitions depend on the utility's tariff. | Optimization labels for scenario pricing. They are not universal times. Use the schedule in the actual tariff, converted to UTC for the current optimizer. |
 | **Peak demand** | The largest power demand observed or expected over a specified period. | Overview peak is the maximum saved demand reading in the selected date range. Optimization's peak reduction is a modeled comparison under its limits, not a utility-confirmed billing peak reduction. |
@@ -177,7 +177,7 @@ Use **Equipment / Load** for things that use electricity: for example an air con
 
 In development, Monitoring links to a separate **Simulation Lab**. Choose the facility and a start date/time, then the interval and how many hours to fast-forward. A run creates timestamped `SIMULATED` readings quickly; it does not wait for wall-clock time. The time is interpreted against the facility time zone and operating schedule. Sun strength scales solar output, and the optional daylight override lets you test longer or shorter sun windows. Lighting and HVAC controls add simulated demand; the generator control makes installed diesel capacity available or unavailable. Installed battery kW, kWh capacity, and starting charge are used to simulate charging from surplus solar and discharging against demand.
 
-With no Equipment / Load records, demand falls back to a rough building-area estimate, with the lab's lights and HVAC added on top. This is a **planning demonstration**, not a calibrated Lebanon load model, bill, or real-time dispatch result. It does not simulate battery degradation, generator fuel limits, EDL outages, or EDZ settlement. Simulated readings are saved for inspection and the lab's sandbox optimizer, but normal Overview, Monitoring, Forecasting, and optimization input continue to exclude them. The lab does not create operational alerts or control physical equipment.
+With no Equipment / Load records, demand falls back to a rough building-area estimate, with the lab's lights and HVAC added on top. This is a **planning demonstration**, not a calibrated Lebanon load model, bill, or real-time dispatch result. It does not simulate battery degradation, generator fuel limits, EDL outages, or EDZ settlement. Simulated readings are saved for inspection and the lab's sandbox optimizer, but normal Overview, Monitoring, Forecasting, and optimization input continue to exclude them. A run with unserved demand creates an outage notification for the facility. The lab does not control physical equipment.
 
 Owners and managers can send a run with at least 12 generated intervals to **Test optimizer with these simulated intervals**. That queues the existing optimization engine against simulated history and opens the result in Optimization with a `SIMULATION SANDBOX` label. This validates calculation flow and source assumptions; its cost/savings values are illustrative and must never be treated as a facility recommendation. Forecasting still requires real, non-simulated history.
 
@@ -196,7 +196,7 @@ Net-metering/export credits need actual bidirectional meter data and the applica
 | Solar panels | Their confirmed capacity in kW can cap the renewable output used in a scenario. The scenario still gets hourly solar output from saved measurement readings. | The diagram-only solar symbol and its starter values do not count. Capacity is not treated as current generation. |
 | Battery storage | Its capacity in kW limits charging/discharging power. Its `energy capacity (kWh)` and `charge (%)` determine how much stored energy the scenario can use. All must be present, and the asset must not be Offline or Fault. | A map-only battery or an assumed battery size does not count. Configured power alone does not say how much energy the battery stores. |
 | Diesel generator | Its capacity in kW limits modeled generator output, if generator dispatch is allowed and the asset is not Offline or Fault. | A diagram symbol, fuel supply, or real-world permission to run it is not inferred by the software. |
-| Grid connection, main distribution, meter, smart sensor | They help describe the site and its diagram. | Their inventory ratings, map positions, and map connections are not currently inputs to the optimizer. The optimizer's grid-import limit and prices come from scenario/provider inputs. |
+| Grid connection, main distribution, meter, smart sensor | They help describe the site and its diagram. | Their inventory ratings, map positions, and map connections are not inputs to the optimizer, except that an online grid connection's capacity limits grid import. Prices come from scenario/provider inputs. |
 
 **Overview and Forecasting use saved measurement history, not the map.** The reading values (consumption, demand, renewable output, and so on) drive those results. Equipment inventory helps the optimization scenario know what equipment is available; it does not make missing meter data appear. The current Overview battery-charge card shows unavailable (`—`); check Monitoring for any recorded battery charge reading instead.
 
@@ -263,7 +263,7 @@ This is an estimate, not a real meter value. The weather API supplies model-base
 
 For useful demand estimates, add installed **Equipment / Load** records in Inventory. Mark loads as General, HVAC, or Lighting, enter their electrical input rating and typical hours, and set the facility opening schedule. In cold weather an HVAC-classified load estimates more demand; a lighting-classified load estimates less during daylight. If there are no equipment loads, the estimator uses the saved zone estimate when one exists. If neither exists, demand is unavailable rather than guessed. The facility can therefore show a supply shortfall when configured generation and grid capacity cannot cover modeled demand.
 
-Normal Overview and Forecasting still use saved non-simulated readings; the weather estimate does not write invented readings into the database. To test fast time changes or altered sun, use the separate Simulation Lab. The Lab's simulation clock is not a manual timestamp for normal Monitoring.
+Every 10 minutes the app also saves one modeled reading per facility, calculated the same way and labeled `MODELLED`. Overview, Monitoring, Forecasting, and Reports use those readings, and ignore them for any hour in which a real meter has sent data. If the weather service is down, the last saved forecast is used for up to 24 hours. To test fast time changes or altered sun, use the separate Simulation Lab. The Lab's simulation clock is not a manual timestamp for normal Monitoring.
 
 ### When a reading looks wrong
 
@@ -280,12 +280,12 @@ At the top, select a **facility** or **All facilities**, a date range, a chart i
 | Dashboard item | What it means in this version | What it does not mean |
 | --- | --- | --- |
 | Total consumption | Sum of saved non-simulated kWh readings in the selected range. | It is not trustworthy if entries are cumulative counters, duplicated, or mistyped. |
-| Current demand | The newest saved demand reading in the selection. | It is not necessarily live; its timestamp may be old. |
+| Current demand | The newest saved demand of each selected facility, added together. | It is not necessarily live; its timestamp may be old. |
 | Peak demand | Highest saved demand value in the selected range. | It is not a prediction of the next peak or necessarily the utility's billing peak. |
 | Energy cost | Recorded kWh multiplied by the facility's configured tariff, when the tariff can be read. It is blank when the configured tariff is missing. | It is not an official bill; taxes, fixed charges, demand charges, time-of-use rules, and billing adjustments may be missing. |
 | Renewable share / Solar | Derived from the renewable and demand fields on the readings. | It is not independently verified solar generation. |
 | Grid dependency / Grid | Derived from the grid-import and demand fields on the readings. | It is not a utility-confirmed bill or meter total. |
-| Battery charge | Shown only when telemetry supplies a charge value. A dash means unavailable. | It is not read from the map's diagram-symbol charge setting. |
+| Battery charge | Taken from the latest saved reading, modeled or metered. A dash means unavailable. | It is not read from the map's diagram-symbol charge setting. |
 | Carbon emissions | An estimate using a fixed factor of 0.41 kg CO₂ for each grid kWh. | It is not a location- or utility-specific emissions report. |
 | Alerts | Unresolved alerts saved for the selected workspace/facility. | An alert is not automatically a fault diagnosis. Verify the relevant readings and site conditions. |
 | Forecast | An estimate when a data-backed forecast is available. | It is not a measured value. |
@@ -298,14 +298,14 @@ Forecasting estimates future energy use using saved historical readings. It is u
 
 1. Start by recording accurate, regularly spaced readings. More complete history gives the model a better basis.
 2. Open **Forecasting**, select one facility, choose **Hourly (24h)** or **Daily (14d)**, and choose an algorithm.
-3. **Seasonal Moving Average (Baseline)** is the simpler comparison method. **Double Exponential Smoothing (Model)** responds to recent levels and trends. Both need completed measured history; the baseline requires at least 3 buckets and smoothing at least 4. The service may require more usable history to form a result.
+3. **Seasonal Moving Average (Baseline)** is the simpler comparison method. **Double Exponential Smoothing (Model)** responds to recent levels and trends. Both need completed saved history (meter readings where they exist, otherwise modelled estimates); the baseline requires at least 3 buckets and smoothing at least 4. The service may require more usable history to form a result.
 4. Select **Run forecast job** and wait for the run to finish. If it fails for insufficient history, keep recording readings and try again after the message's requirement is met.
-5. Read the historical section as measured history and the future section as predicted kWh. The shaded range is an uncertainty band: farther or more variable predictions are less certain.
+5. Read the historical section as saved history, which is modelled unless meter readings were submitted, and the future section as predicted kWh. The shaded range is an uncertainty band: farther or more variable predictions are less certain.
 6. Use reconciliation after forecasted times have passed and actual readings exist. Reconciliation compares predictions to readings; it does not change the meter data.
 
-The model uses measured history and built-in smoothing/seasonal assumptions. Treat it as a planning signal. It cannot know about an unentered shutdown, weather event, new production shift, equipment failure, tariff change, or special event.
+The model uses that saved history and built-in smoothing/seasonal assumptions. Treat it as a planning signal. It cannot know about an unentered shutdown, weather event, new production shift, equipment failure, tariff change, or special event.
 
-If forecast cost is shown, verify the facility's tariff first. The forecast service has a built-in $0.14/kWh fallback when it cannot parse a tariff; that fallback is a software assumption, not your utility's confirmed rate.
+If forecast cost is shown, verify the facility's tariff first. Only purchased energy (provider or grid) is priced. Energy from your own solar, battery, or generator has no tariff cost, and generator fuel is not included. When the tariff has no readable price, the forecast uses a default of $0.56/kWh and says so next to the cost.
 
 ## 8. Run and understand Optimization
 
@@ -317,7 +317,7 @@ Confirm all of these first:
 
 - You selected the correct facility.
 - Recent, non-simulated readings are accurate and consistently timed. The current engine needs at least 12 usable readings in the last 7 days, unless there is an eligible data-backed hourly forecast with at least 12 points.
-- The facility's real tariff and peak/off-peak times are known. The dialog starts with example values; they are not looked up from your utility unless a linked, approved provider plan is applied.
+- The facility's real tariff and peak/off-peak times are known. Rates start blank and are not looked up from your utility unless a linked, approved provider plan is applied.
 - Inventory contains only equipment actually installed at this site, with confirmed status and ratings.
 - For a battery, energy capacity in kWh and charge percentage are present. Battery power capacity is entered in kW. Missing battery details mean the optimizer leaves the battery out.
 - Solar generation values come from measurements. A solar asset's nameplate capacity is only an upper rating; it is not its actual output.
@@ -334,7 +334,7 @@ Choose **Configure tariffs & constraints**. The fields mean:
 | Objective | Cost, peak demand, renewables, or a balance among them. | Choose the business question you want to explore; this is not an instruction to change equipment. |
 | Off-peak / shoulder / peak rates | Assumed prices in dollars per kWh for three time bands. | Copy the actual tariff schedule. If your bill has one flat rate, use that same rate for all bands. |
 | Peak start / end hour | Hours the scenario treats as the expensive or constrained period. | Use the hours in the tariff or operating plan. The current engine evaluates hour buckets in UTC; convert the facility's local tariff times to UTC before entering them. |
-| Maximum grid import (kW) | A scenario limit on modeled grid demand. | Use only a documented site/provider limit. Do not guess a safe electrical limit from a bill. |
+| Maximum grid import (kW) | An optional scenario limit on modeled grid demand. Leave it blank to use the capacity of the grid connection. | Use only a documented site/provider limit. Do not guess a safe electrical limit from a bill. |
 | Minimum / maximum battery charge (%) | Reserve and upper charge bounds for modeled battery operation. | Follow the battery operator's approved limits and manufacturer/site policy. Do not lower the reserve just to increase modeled savings. |
 | Generator allowed / generator cost | Whether the scenario can include a configured installed generator and the assumed cost of its energy. | Use only current fuel/operating cost and site policy. A generator is not automatically a cheaper or safer option. |
 

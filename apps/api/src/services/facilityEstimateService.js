@@ -1,6 +1,5 @@
+import { scaleProviderAssets } from './providerAllocation.js';
 import { getWeatherForecast } from './weatherService.js';
-
-const round = (value, places = 1) => Math.round(Number(value || 0) * (10 ** places)) / (10 ** places);
 
 function facilityClock(date, timeZone) {
   const parts = new Intl.DateTimeFormat('en', {
@@ -105,8 +104,9 @@ function loadPower(facility, assets, weatherPoint, date) {
       : facility.facilityType === 'HOTEL'
         ? (clockHour < 6 ? 0.35 : clockHour < 9 ? 0.8 : clockHour < 16 ? 0.4 : 1)
     : daylight > 180 ? 0.35 : 1;
-  const loads = assets.filter((asset) => asset.assetType === 'EQUIPMENT_LOAD' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status));
-  if (!loads.length) {
+  const loads = activeAssets(assets, 'EQUIPMENT_LOAD');
+  // The zone estimate stands in for missing load records, not for loads that are switched off.
+  if (!assets.some((asset) => asset.assetType === 'EQUIPMENT_LOAD')) {
     const zoneEstimate = Number(facility.estimatedBaseLoadKw || 0);
     const zones = facility.zones && typeof facility.zones === 'object' ? facility.zones : {};
     const zoneHvacKw = Math.min(zoneEstimate, Math.max(0, Number(zones.hvacKw || 0)));
@@ -135,122 +135,130 @@ function solarOutputKw(assets, radiationWm2, isDay) {
   // Radiation forecasts can contain small night-time noise. Do not let it
   // create solar generation when the weather provider marks the sun as down.
   if (isDay === false || isDay === 0) return 0;
-  const capacity = assets
-    .filter((asset) => asset.assetType === 'SOLAR_PANELS' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status))
-    .reduce((sum, asset) => sum + Number(asset.capacityKw || 0), 0);
+  const capacity = totalCapacityKw(activeAssets(assets, 'SOLAR_PANELS'));
   return Math.max(0, Math.min(capacity, capacity * Math.max(0, Number(radiationWm2 || 0)) / 1000 * 0.82));
 }
 
-function facilityConnectionCapacityKw(connection = '') {
-  const match = String(connection).match(/approx\.\s*([\d.]+)\s*kW/i);
-  return match ? Math.max(0, Number(match[1]) || 0) : 0;
+const INACTIVE_STATUSES = ['OFFLINE', 'FAULT', 'STANDBY'];
+export const GENERATOR_TYPES = ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'];
+
+// Facility assets keep fuel in metadata; provider sources keep it on the source.
+export const fuelLevelLitres = (asset) => asset.fuelLevelLitres ?? asset.metadata?.fuelLevelLitres ?? null;
+
+export function activeAssets(assets, ...types) {
+  return assets.filter((asset) =>
+    types.includes(asset.assetType) && !INACTIVE_STATUSES.includes(asset.status) &&
+    (!GENERATOR_TYPES.includes(asset.assetType) || fuelLevelLitres(asset) == null || Number(fuelLevelLitres(asset)) > 0));
 }
 
-function dispatchHour(demandKw, solarKw, assets, state, hours = 1, facility = null, radiationWm2 = 0, isDay = true) {
-  const rawProviderAssets = Array.isArray(facility?.provider?.supplyAssets) ? facility.provider.supplyAssets : [];
-  const providerAvailable = facility?.providerConnectionStatus === 'APPROVED' && Boolean(facility?.providerId) && rawProviderAssets.length > 0;
-  const providerAssets = providerAvailable ? rawProviderAssets : [];
-  const providerSolarPotentialKw = providerAvailable
-    ? providerAssets
-      .filter((asset) => asset.assetType === 'SOLAR_PANELS' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status))
-      .reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0) *
-        (isDay === false || isDay === 0 ? 0 : Math.max(0, Number(radiationWm2 || 0)) / 1000 * 0.82)
-    : 0;
-  const totalSolarPotentialKw = solarKw + providerSolarPotentialKw;
-  let remaining = Math.max(0, demandKw - totalSolarPotentialKw);
-  const solarSurplus = Math.max(0, totalSolarPotentialKw - demandKw);
-  let batteryKw = 0;
-  if (state.capacityKwh > 0 && state.powerKw > 0) {
-    if (remaining > 0 && state.energyKwh > 0) {
-      batteryKw = Math.min(remaining, state.powerKw, state.energyKwh * 0.9 / hours);
-      state.energyKwh = Math.max(0, state.energyKwh - batteryKw * hours / 0.9);
-      remaining -= batteryKw;
-    } else if (solarSurplus > 0 && state.energyKwh < state.capacityKwh) {
-      const chargeKw = Math.min(solarSurplus, state.powerKw, (state.capacityKwh - state.energyKwh) / (hours * 0.9));
-      batteryKw = -chargeKw;
-      state.energyKwh = Math.min(state.capacityKwh, state.energyKwh + chargeKw * hours * 0.9);
-    }
-  }
-  const providerBatteries = providerAvailable
-    ? providerAssets.filter((asset) => asset.assetType === 'BATTERY_STORAGE' &&
-        !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) &&
-        Number(asset.metadata?.energyCapacityKwh) > 0 && asset.batteryChargePct != null)
-    : [];
-  const providerBatteryCapacityKwh = providerBatteries.reduce((sum, asset) => sum + Number(asset.metadata.energyCapacityKwh), 0);
-  const providerBatteryPowerKw = providerBatteries.reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0);
-  let providerBatteryEnergyKwh = providerBatteries.reduce((sum, asset) =>
-    sum + Number(asset.metadata.energyCapacityKwh) * Number(asset.batteryChargePct) / 100, 0);
-  const providerSolarSurplusKw = Math.max(0, providerSolarPotentialKw - Math.max(0, demandKw - solarKw) - Math.max(0, -batteryKw));
-  let providerBatteryKw = 0;
-  if (providerBatteryCapacityKwh > 0 && providerBatteryPowerKw > 0 && remaining > 0 && providerBatteryEnergyKwh > 0) {
-    providerBatteryKw = Math.min(remaining, providerBatteryPowerKw, providerBatteryEnergyKwh * 0.9 / hours);
-    providerBatteryEnergyKwh = Math.max(0, providerBatteryEnergyKwh - providerBatteryKw * hours / 0.9);
-    remaining -= providerBatteryKw;
-  } else if (providerBatteryCapacityKwh > 0 && providerBatteryPowerKw > 0 && providerSolarSurplusKw > 0 && providerBatteryEnergyKwh < providerBatteryCapacityKwh) {
-    providerBatteryKw = -Math.min(providerSolarSurplusKw, providerBatteryPowerKw, (providerBatteryCapacityKwh - providerBatteryEnergyKwh) / (hours * 0.9));
-    providerBatteryEnergyKwh = Math.min(providerBatteryCapacityKwh, providerBatteryEnergyKwh - providerBatteryKw * hours * 0.9);
-  }
-  if (providerBatteryCapacityKwh > 0) {
-    const providerBatterySocPct = providerBatteryEnergyKwh / providerBatteryCapacityKwh * 100;
-    for (const asset of providerBatteries) asset.batteryChargePct = providerBatterySocPct;
-  }
-  const generators = assets.filter((asset) =>
-    ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) &&
-    !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) &&
-    ((asset.metadata?.fuelLevelLitres ?? asset.fuelLevelLitres) == null || Number(asset.metadata?.fuelLevelLitres ?? asset.fuelLevelLitres) > 0)
-  );
-  const generatorKw = Math.min(remaining, generators.reduce((sum, asset) => sum + Number(asset.capacityKw || 0), 0));
-  remaining -= generatorKw;
-  const facilityLimitKw = facilityConnectionCapacityKw(facility?.gridConnection);
-  const providerGenerators = providerAssets.filter((asset) =>
-    ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) &&
-    !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) &&
-    (asset.fuelLevelLitres == null || Number(asset.fuelLevelLitres) > 0)
-  );
-  const providerGeneratorCapacityKw = providerGenerators.reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0);
-  const providerGridCapacityKw = providerAssets
-    .filter((asset) => asset.assetType === 'GRID_CONNECTION' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status))
-    .reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0);
-  const providerAssetCapacityKw = providerSolarPotentialKw + providerBatteryPowerKw + providerGeneratorCapacityKw + providerGridCapacityKw;
-  const declaredPlanCapacityKw = Number(facility?.providerTariffPlan?.maxGridCapacityKw || 0);
-  const providerPlanCapacityKw = declaredPlanCapacityKw > 0 ? declaredPlanCapacityKw : providerAssetCapacityKw;
-  const providerSolarKw = Math.min(providerSolarPotentialKw, Math.max(0, demandKw - solarKw));
-  const providerImportCapKw = Math.min(providerPlanCapacityKw, ...(facilityLimitKw > 0 ? [facilityLimitKw] : []));
-  const providerRemainingLimitKw = Math.max(0, providerImportCapKw - providerSolarKw - Math.max(0, providerBatteryKw));
-  const providerGeneratorKw = Math.min(
-    remaining,
-    providerRemainingLimitKw,
-    providerGenerators.reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0)
-  );
-  remaining -= providerGeneratorKw;
-  const providerGridImportKw = Math.min(remaining, Math.max(0, providerRemainingLimitKw - providerGeneratorKw), providerGridCapacityKw);
-  remaining -= providerGridImportKw;
-  const providerSupplyKw = Math.max(0, providerBatteryKw) + providerGeneratorKw + providerGridImportKw;
-  const gridAssets = assets.filter((asset) => asset.assetType === 'GRID_CONNECTION' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status));
-  // gridConnection stores the facility's requested/estimated service limit. It
-  // does not prove that a utility connection exists. Only an explicitly
-  // configured online grid asset may supply power outside an approved provider.
-  const gridConfigured = gridAssets.length > 0;
-  const gridAvailable = gridConfigured;
-  const gridCapacity = gridAssets.reduce((sum, asset) => sum + Number(asset.capacityKw || 0), 0);
-  const gridImportKw = gridAvailable ? Math.min(remaining, gridCapacity || remaining) : 0;
-  const unservedKw = Math.max(0, remaining - gridImportKw);
+export const activeGenerators = (assets) => activeAssets(assets, ...GENERATOR_TYPES);
+export const totalCapacityKw = (assets) => assets.reduce((sum, asset) => sum + Math.max(0, Number(asset.capacityKw || 0)), 0);
+
+export const modelledBatteries = (assets) => activeAssets(assets, 'BATTERY_STORAGE').filter((asset) => Number(asset.metadata?.energyCapacityKwh) > 0);
+
+function batteryState(assets) {
+  const batteries = modelledBatteries(assets);
+  const capacity = (asset) => Number(asset.metadata.energyCapacityKwh);
   return {
-    solarKw: Math.min(demandKw, totalSolarPotentialKw),
-    solarGenerationKw: totalSolarPotentialKw,
+    capacityKwh: batteries.reduce((sum, asset) => sum + capacity(asset), 0),
+    energyKwh: batteries.reduce((sum, asset) => sum + capacity(asset) * Number(asset.batteryChargePct || 0) / 100, 0),
+    powerKw: totalCapacityKw(batteries),
+  };
+}
+
+function dischargeBattery(state, wantedKw, hours) {
+  const kw = Math.max(0, Math.min(wantedKw, state.powerKw, state.energyKwh * 0.9 / hours));
+  state.energyKwh = Math.max(0, state.energyKwh - kw * hours / 0.9);
+  return kw;
+}
+
+function chargeBattery(state, availableKw, hours) {
+  const kw = Math.max(0, Math.min(availableKw, state.powerKw, (state.capacityKwh - state.energyKwh) / (hours * 0.9)));
+  state.energyKwh = Math.min(state.capacityKwh, state.energyKwh + kw * hours * 0.9);
+  return kw;
+}
+
+// "Estimated building demand … approx. X kW" is this facility's own load
+// estimate, not a limit on what the connection can carry.
+export function facilityServiceLimitKw(connection = '') {
+  if (/^\s*estimated building demand/i.test(String(connection))) return Infinity;
+  const limit = Number(String(connection).match(/approx\.\s*([\d.]+)\s*kW/i)?.[1]);
+  return limit > 0 ? limit : Infinity;
+}
+
+const socPct = (state) => (state.capacityKwh > 0 ? state.energyKwh / state.capacityKwh * 100 : null);
+
+// Order: solar, batteries, facility generators, provider generators, grid.
+// `battery` and `providerBattery` are updated in place by this step.
+function dispatchHour({ demandKw, weatherPoint, assets, providerAssets, battery, providerBattery, hours, facility }) {
+  const ownSolarKw = solarOutputKw(assets, weatherPoint.shortwave_radiation, weatherPoint.is_day);
+  const providerSolarPotentialKw = solarOutputKw(providerAssets, weatherPoint.shortwave_radiation, weatherPoint.is_day);
+  const planLimitKw = Number(facility.providerTariffPlan?.maxGridCapacityKw || 0) || Infinity;
+  let providerLimitKw = Math.min(planLimitKw, facilityServiceLimitKw(facility.gridConnection));
+  let remaining = demandKw;
+  const serve = (availableKw) => {
+    const kw = Math.max(0, Math.min(remaining, availableKw));
+    remaining -= kw;
+    return kw;
+  };
+  const serveFromProvider = (availableKw) => {
+    const kw = serve(Math.min(availableKw, providerLimitKw));
+    providerLimitKw -= kw;
+    return kw;
+  };
+
+  const ownSolarUsedKw = serve(ownSolarKw);
+  const providerSolarKw = serveFromProvider(providerSolarPotentialKw);
+  let batteryKw;
+  let providerSolarStoredKw = 0;
+  if (remaining > 0) {
+    batteryKw = dischargeBattery(battery, remaining, hours);
+    remaining -= batteryKw;
+  } else {
+    const ownSurplusKw = ownSolarKw - ownSolarUsedKw;
+    const providerSurplusKw = Math.min(providerSolarPotentialKw - providerSolarKw, providerLimitKw);
+    const chargeKw = chargeBattery(battery, ownSurplusKw + providerSurplusKw, hours);
+    providerSolarStoredKw = Math.max(0, chargeKw - ownSurplusKw);
+    providerLimitKw -= providerSolarStoredKw;
+    batteryKw = chargeKw ? -chargeKw : 0;
+  }
+
+  const providerEnergyBeforeKwh = providerBattery.energyKwh;
+  let providerBatteryKw = 0;
+  if (remaining > 0 && providerLimitKw > 0 && providerBattery.energyKwh > 0) {
+    providerBatteryKw = dischargeBattery(providerBattery, Math.min(remaining, providerLimitKw), hours);
+    remaining -= providerBatteryKw;
+    providerLimitKw -= providerBatteryKw;
+  } else {
+    const chargeKw = chargeBattery(providerBattery, providerSolarPotentialKw - providerSolarKw - providerSolarStoredKw, hours);
+    providerBatteryKw = chargeKw ? -chargeKw : 0;
+  }
+
+  const generatorKw = serve(totalCapacityKw(activeGenerators(assets)));
+  const providerGeneratorKw = serveFromProvider(totalCapacityKw(activeGenerators(providerAssets)));
+  const providerGridImportKw = serveFromProvider(totalCapacityKw(activeAssets(providerAssets, 'GRID_CONNECTION')));
+  // Only an online grid asset proves a utility connection outside a provider.
+  const gridAssets = activeAssets(assets, 'GRID_CONNECTION');
+  const gridImportKw = serve(totalCapacityKw(gridAssets));
+  const providerSupplyKw = providerSolarKw + providerSolarStoredKw + Math.max(0, providerBatteryKw) + providerGeneratorKw + providerGridImportKw;
+  return {
+    solarKw: ownSolarUsedKw + providerSolarKw,
+    solarGenerationKw: ownSolarKw + providerSolarKw + providerSolarStoredKw,
     providerSolarKw,
     providerGeneratorKw,
     providerGridImportKw,
     providerBatteryKw,
-    providerBatterySocPct: providerBatteryCapacityKwh > 0 ? providerBatteryEnergyKwh / providerBatteryCapacityKwh * 100 : null,
+    providerBatterySocPct: socPct(providerBattery),
+    providerBatteryDeltaKwh: providerBattery.energyKwh - providerEnergyBeforeKwh,
     batteryKw,
-    batterySocPct: state.capacityKwh ? round(state.energyKwh / state.capacityKwh * 100) : null,
+    batterySocPct: socPct(battery),
     generatorKw,
     providerSupplyKw,
-    providerAvailable,
+    providerAvailable: providerAssets.length > 0,
     gridImportKw,
-    gridAvailable,
-    unservedKw,
+    gridAvailable: gridAssets.length > 0,
+    purchasedKw: providerSupplyKw + gridImportKw,
+    unservedKw: remaining,
   };
 }
 
@@ -264,25 +272,17 @@ export async function buildFacilityLiveEstimate(facility, assets) {
   const localTimeToDate = (time) => new Date(Date.parse(`${time}:00Z`) - Number(weather.utc_offset_seconds || 0) * 1000);
   const currentDate = current?.time ? localTimeToDate(current.time.slice(0, 16)) : now;
   const currentLoad = loadPower(facility, assets, current, currentDate);
-  const currentSolarKw = solarOutputKw(assets, current.shortwave_radiation, current.is_day);
-  const batteryAssets = assets.filter((asset) => asset.assetType === 'BATTERY_STORAGE' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status));
-  const batteryCapacityKwh = batteryAssets.reduce((sum, asset) => sum + Number(asset.metadata?.energyCapacityKwh || 0), 0);
-  const initialEnergyKwh = batteryCapacityKwh > 0
-    ? batteryAssets.reduce((sum, asset) => sum + Number(asset.metadata?.energyCapacityKwh || 0) * Number(asset.batteryChargePct || 0) / 100, 0)
-    : 0;
-  const state = {
-    capacityKwh: batteryCapacityKwh,
-    energyKwh: initialEnergyKwh,
-    powerKw: batteryAssets.reduce((sum, asset) => sum + Number(asset.capacityKw || 0), 0),
-  };
-  const currentState = { ...state };
-  const currentDispatch = currentLoad.demandKw == null
+  const providerAssets = facility.providerConnectionStatus === 'APPROVED' && facility.providerId
+    ? scaleProviderAssets(facility.provider?.supplyAssets, facility.providerShare)
+    : [];
+  const dispatch = (demandKw, weatherPoint, battery, providerBattery, hours) => demandKw == null
     ? null
-    : dispatchHour(currentLoad.demandKw, currentSolarKw, assets, currentState, 1 / 6, facility, current.shortwave_radiation, current.is_day);
+    : dispatchHour({ demandKw, weatherPoint, assets, providerAssets, battery, providerBattery, hours, facility });
+  // The live step and the 24-hour projection each start from the stored charge.
+  const currentDispatch = dispatch(currentLoad.demandKw, current, batteryState(assets), batteryState(providerAssets), 1 / 6);
+  const battery = batteryState(assets);
+  const providerBattery = batteryState(providerAssets);
 
-  const hourlyFacility = facility?.provider?.supplyAssets
-    ? { ...facility, provider: { ...facility.provider, supplyAssets: structuredClone(facility.provider.supplyAssets) } }
-    : facility;
   const hourly = weather.hourly;
   const currentHourKey = String(current?.time || '').slice(0, 13);
   let startIndex = hourly?.time?.findIndex((time) => time.slice(0, 13) >= currentHourKey) ?? 0;
@@ -298,9 +298,7 @@ export async function buildFacilityLiveEstimate(facility, assets) {
       shortwave_radiation: hourly.shortwave_radiation?.[index] ?? 0,
       is_day: hourly.is_day?.[index] ?? 0,
     };
-    const load = loadPower(hourlyFacility, assets, point, date);
-    const solarKw = solarOutputKw(assets, point.shortwave_radiation, point.is_day);
-    const dispatch = load.demandKw == null ? null : dispatchHour(load.demandKw, solarKw, assets, state, 1, hourlyFacility, point.shortwave_radiation, point.is_day);
+    const load = loadPower(facility, assets, point, date);
     series.push({
       time: hourly.time[index],
       temperatureC: point.temperature_2m,
@@ -308,7 +306,7 @@ export async function buildFacilityLiveEstimate(facility, assets) {
       solarRadiationWm2: point.shortwave_radiation,
       isDay: Boolean(point.is_day),
       demandKw: load.demandKw,
-      ...(dispatch ?? {}),
+      ...(dispatch(load.demandKw, point, battery, providerBattery, 1) ?? {}),
     });
   }
 

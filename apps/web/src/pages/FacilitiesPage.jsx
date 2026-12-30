@@ -12,6 +12,7 @@ import {
 } from '../components/ui/index.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
+import { useLatestLoad } from '../lib/live.js';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
 const TYPE_OPTIONS = [
@@ -142,9 +143,12 @@ export function FacilitiesPage({ role, onNotify }) {
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [payTarget, setPayTarget] = useState(null);
+  const [paying, setPaying] = useState(false);
   const [viewMode, setViewMode] = useState('cards');
 
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState('createdAt');
   const [order, setOrder] = useState('desc');
@@ -161,41 +165,49 @@ export function FacilitiesPage({ role, onNotify }) {
   const [selectedAssignments, setSelectedAssignments] = useState({});
   const [selectedMapFacility, setSelectedMapFacility] = useState(null);
 
+  const beginFacilities = useLatestLoad();
   const loadFacilities = useCallback(async () => {
-    setLoading(true);
+    const isCurrent = beginFacilities();
     setError('');
     try {
       const params = new globalThis.URLSearchParams({
-        search,
+        search: appliedSearch,
         type: typeFilter,
         sort: sortBy,
         order,
       }).toString();
-      const [facData, memberData, provData, invData] = await Promise.all([
-        apiRequest(`/facilities?${params}`),
-        apiRequest('/facilities/members'),
-        apiRequest('/providers').catch(() => ({ providers: [] })),
-        apiRequest('/providers/my-invoices').catch(() => ({ invoices: [] })),
-      ]);
-      setFacilities(facData.facilities ?? []);
-      setMembers(memberData.members ?? []);
-      setProviders(provData.providers ?? []);
-      setInvoices(invData.invoices ?? []);
-      if (facData.facilities?.length) {
-        setSelectedMapFacility((prev) => prev ?? facData.facilities[0]);
-      }
+      const { facilities: found = [] } = await apiRequest(`/facilities?${params}`);
+      if (!isCurrent()) return;
+      setFacilities(found);
+      setSelectedMapFacility((prev) => found.find((item) => item.id === prev?.id) ?? found[0] ?? null);
     } catch (cause) {
-      setError(cause.message || 'Unable to load facilities.');
+      if (isCurrent()) setError(cause.message || 'Unable to load facilities.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [search, typeFilter, sortBy, order]);
+  }, [appliedSearch, typeFilter, sortBy, order, beginFacilities]);
 
   useEffect(() => {
     loadFacilities();
   }, [loadFacilities]);
 
+  useEffect(() => {
+    const timer = globalThis.setTimeout(() => setAppliedSearch(search), 300);
+    return () => globalThis.clearTimeout(timer);
+  }, [search]);
+
+  const loadInvoices = useCallback(() => apiRequest('/providers/my-invoices')
+    .then((result) => setInvoices(result.invoices ?? []))
+    .catch((cause) => setError(cause.message || 'Unable to load provider checks.')), []);
+
+  useEffect(() => {
+    apiRequest('/facilities/members').then((result) => setMembers(result.members ?? [])).catch((cause) => setError(cause.message || 'Unable to load team members.'));
+    apiRequest('/providers').then((result) => setProviders(result.providers ?? [])).catch((cause) => setError(cause.message || 'Unable to load providers.'));
+    loadInvoices();
+  }, [loadInvoices]);
+
   function openCreateModal() {
+    setError('');
     setEditingFacility(null);
     setForm(EMPTY_FORM);
     setLocationResults([]);
@@ -203,6 +215,7 @@ export function FacilitiesPage({ role, onNotify }) {
   }
 
   function openEditModal(facility) {
+    setError('');
     const connection = parseGridConnection(facility.gridConnection || '');
     setEditingFacility(facility);
     setForm({
@@ -291,13 +304,18 @@ export function FacilitiesPage({ role, onNotify }) {
     }
   }
 
-  async function payInvoice(invoiceId) {
+  async function payInvoice() {
+    if (!payTarget || paying) return;
+    setPaying(true);
     try {
-      await apiRequest(`/providers/invoices/${invoiceId}/pay`, { method: 'PATCH' });
-      onNotify?.('Monthly check paid.');
-      await loadFacilities();
+      await apiRequest(`/providers/invoices/${payTarget.id}/pay`, { method: 'PATCH' });
+      onNotify?.('Monthly check marked as paid.');
     } catch (cause) {
       setError(cause.message || 'Unable to pay monthly check.');
+    } finally {
+      setPayTarget(null);
+      setPaying(false);
+      await loadInvoices();
     }
   }
 
@@ -309,11 +327,13 @@ export function FacilitiesPage({ role, onNotify }) {
       setDeleteTarget(null);
       await loadFacilities();
     } catch (cause) {
+      setDeleteTarget(null);
       setError(cause.message || 'Unable to delete facility.');
     }
   }
 
   function openAssignModal(facility) {
+    setError('');
     const initial = {};
     for (const a of facility.assignments ?? []) {
       initial[a.userId] = a.role;
@@ -647,7 +667,7 @@ export function FacilitiesPage({ role, onNotify }) {
                 label: '',
                 render: (inv) =>
                   canManage && inv.status === 'PENDING' ? (
-                    <Button size="sm" variant="primary" onClick={() => payInvoice(inv.id)}>Pay check</Button>
+                    <Button size="sm" variant="primary" onClick={() => setPayTarget(inv)}>Mark as paid</Button>
                   ) : null,
               },
             ]}
@@ -656,7 +676,7 @@ export function FacilitiesPage({ role, onNotify }) {
         </Card>
       )}
 
-      <Modal
+      <Modal error={error}
         open={formOpen}
         title={editingFacility ? t('Edit facility') : t('Create facility')}
         description="Set the location and opening hours used for weather and time-based estimates, plus the facility's service details."
@@ -831,7 +851,7 @@ export function FacilitiesPage({ role, onNotify }) {
         </form>
       </Modal>
 
-      <Modal
+      <Modal error={error}
         open={Boolean(assignTarget)}
         title={`Assign team — ${assignTarget?.name ?? ''}`}
         description="Assign organization managers and technicians responsible for this facility."
@@ -871,6 +891,15 @@ export function FacilitiesPage({ role, onNotify }) {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(payTarget)}
+        title="Mark this check as paid?"
+        description={payTarget ? `$${payTarget.amountUsd} to ${payTarget.provider?.name ?? 'the provider'} for ${payTarget.facility?.name ?? 'this facility'} (${payTarget.billingMonth}). OptiPower records the payment but does not move any money.` : ''}
+        confirmLabel="Mark as paid"
+        onClose={() => setPayTarget(null)}
+        onConfirm={payInvoice}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

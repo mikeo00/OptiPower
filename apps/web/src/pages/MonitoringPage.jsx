@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import {
   Area,
   AreaChart,
@@ -21,6 +20,8 @@ import {
   Select,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { formatTime, round1 } from '../lib/format.js';
+import { useLatestLoad, usePolling, useSocketEvents } from '../lib/live.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
@@ -43,79 +44,72 @@ export function MonitoringPage({ onNotify }) {
   const [estimateLoading, setEstimateLoading] = useState(false);
   const [estimateError, setEstimateError] = useState('');
 
+  const beginMonitoring = useLatestLoad();
   const loadMonitoring = useCallback(async () => {
+    const isCurrent = beginMonitoring();
     setLoading(true);
     setError('');
     try {
       const params = new globalThis.URLSearchParams({ facilityId, assetId, range }).toString();
       const res = await apiRequest(`/monitoring/overview?${params}`);
+      if (!isCurrent()) return;
       setData(res);
     } catch (cause) {
-      setError(cause.message || 'Unable to load energy monitoring data.');
+      if (isCurrent()) setError(cause.message || 'Unable to load energy monitoring data.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [facilityId, assetId, range]);
+  }, [facilityId, assetId, range, beginMonitoring]);
 
   useEffect(() => {
     loadMonitoring();
   }, [loadMonitoring]);
 
-  useEffect(() => {
-    const interval = globalThis.setInterval(loadMonitoring, 10 * 60 * 1000);
-    return () => globalThis.clearInterval(interval);
-  }, [loadMonitoring]);
+  usePolling(loadMonitoring, 10 * 60 * 1000);
 
   const estimateFacilityId = facilityId !== 'all' ? facilityId : data?.facilities?.[0]?.id ?? '';
+  const beginLiveEstimate = useLatestLoad();
   const loadLiveEstimate = useCallback(async () => {
+    const isCurrent = beginLiveEstimate();
     if (!estimateFacilityId) return;
     setEstimateLoading(true);
     setEstimateError('');
     try {
       const result = await apiRequest(`/weather/facilities/${estimateFacilityId}/estimate`);
+      if (!isCurrent()) return;
       setLiveEstimate(result.estimate);
     } catch (cause) {
-      setEstimateError(cause.message || 'Unable to load a weather estimate.');
+      if (isCurrent()) setEstimateError(cause.message || 'Unable to load a weather estimate.');
     } finally {
-      setEstimateLoading(false);
+      if (isCurrent()) setEstimateLoading(false);
     }
-  }, [estimateFacilityId]);
+  }, [estimateFacilityId, beginLiveEstimate]);
 
   useEffect(() => {
     loadLiveEstimate();
-    const timer = globalThis.setInterval(loadLiveEstimate, 10 * 60 * 1000);
-    return () => globalThis.clearInterval(timer);
   }, [loadLiveEstimate]);
+  usePolling(loadLiveEstimate, 10 * 60 * 1000);
 
-  useEffect(() => {
-    const socket = io({
-      withCredentials: true,
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1500,
-    });
-
-    socket.on('connect', () => setSocketState('connected'));
-    socket.on('disconnect', () => setSocketState('reconnecting'));
-    socket.on('connect_error', () => setSocketState('offline'));
-    socket.on('measurement:new', (measurement) => {
+  // One sampler pass sends an event per facility; reload once for the whole burst.
+  const reloadTimer = useRef();
+  useEffect(() => () => globalThis.clearTimeout(reloadTimer.current), []);
+  useSocketEvents({
+    connect: () => setSocketState('connected'),
+    disconnect: () => setSocketState('reconnecting'),
+    connect_error: () => setSocketState('offline'),
+    'measurement:new': (measurement) => {
       if (facilityId !== 'all' && measurement.facilityId !== facilityId) return;
       if (assetId !== 'all' && measurement.assetId !== assetId) return;
-      loadMonitoring();
-    });
-    socket.on('alert:anomaly', (alert) => {
-      onNotify?.(`Anomaly detected: ${alert.reason}`);
-    });
-
-    return () => {
-      socket.disconnect();
-    };
-  }, [facilityId, assetId, loadMonitoring, onNotify]);
+      globalThis.clearTimeout(reloadTimer.current);
+      reloadTimer.current = globalThis.setTimeout(loadMonitoring, 1000);
+    },
+    'alert:anomaly': (alert) => onNotify?.(`Anomaly detected: ${alert.reason}`),
+  });
 
   const assetColumns = [
     { key: 'name', label: 'Asset' },
     { key: 'facility', label: 'Facility', render: (a) => a.facility?.name ?? '—' },
-    { key: 'type', label: 'Type' },
+    { key: 'assetType', label: 'Type', render: (a) => a.assetType.replace(/_/g, ' ') },
     {
       key: 'status',
       label: 'Health / Connection',
@@ -128,9 +122,12 @@ export function MonitoringPage({ onNotify }) {
           <Badge tone="green">{a.status}</Badge>
         ),
     },
-    { key: 'power', label: 'Power / Capacity', render: (a) => `${a.currentPowerKw} / ${a.capacityKw} kW` },
+    { key: 'power', label: 'Power / Capacity', render: (a) => `${round1(a.currentPowerKw)} / ${round1(a.capacityKw)} kW` },
   ];
 
+  const chartZone = facilityId === 'all' ? undefined : data?.facilities?.find((item) => item.id === facilityId)?.timeZone;
+  const chartTime = (value) => formatTime(value, chartZone, range === '7d');
+  const chartKw = (value) => round1(value);
   const live = data?.live;
   const latest = live?.latest;
   const estimateFacility = data?.facilities?.find((item) => item.id === estimateFacilityId);
@@ -150,7 +147,7 @@ export function MonitoringPage({ onNotify }) {
             {live?.simulatedExcludedCount > 0 && <Badge tone="amber">{live.simulatedExcludedCount} SIMULATED READINGS EXCLUDED</Badge>}
           </div>
           <h1>{t('Energy Monitoring')}</h1>
-          <p>{t('Review recorded meter readings and anomalies. No meter connection is configured for this workspace.')}</p>
+          <p>{t('Review energy history and anomalies. Values are modelled from equipment and weather unless meter readings are submitted.')}</p>
         </div>
         {import.meta.env.DEV && <div className="dashboard-toolbar"><Button variant="secondary" onClick={() => navigate('/simulation-lab')}>Open Simulation Lab</Button></div>}
       </div>
@@ -209,9 +206,9 @@ export function MonitoringPage({ onNotify }) {
             <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Outside weather</span><strong className="widget-kpi-value">{liveEstimate.weather.temperatureC}°C</strong><span className="widget-kpi-sub">Cloud {liveEstimate.weather.cloudCoverPct}% · Solar radiation {Math.round(liveEstimate.weather.solarRadiationWm2)} W/m²</span></div></div>
             <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Estimated facility demand</span><strong className="widget-kpi-value">{liveEstimate.current.demandKw == null ? '—' : `${liveEstimate.current.demandKw.toFixed(1)} kW`}</strong><span className="widget-kpi-sub">{liveEstimate.current.demandBasis}</span></div></div>
             <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Solar output</span><strong className="widget-kpi-value">{liveEstimate.current.solarGenerationKw == null ? '—' : `${liveEstimate.current.solarGenerationKw.toFixed(1)} kW`}</strong><span className="widget-kpi-sub">Uses installed solar capacity and current radiation</span></div></div>
-            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Battery estimate</span><strong className="widget-kpi-value">{liveEstimate.current.batterySocPct == null ? 'Not modeled' : `${liveEstimate.current.batterySocPct}%`}</strong><span className="widget-kpi-sub">Projected from the inventory starting charge</span></div></div>
-            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Simulated meter counter · {facilityId === 'all' ? 'all facilities' : estimateFacility?.name || 'selected facility'}</span><strong className="widget-kpi-value">{Number(data?.live?.meterCounterKwh || 0).toFixed(3)} kWh</strong><span className="widget-kpi-sub">Cumulative modeled energy since the first sample</span></div></div>
-            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Samples in selected period · {facilityId === 'all' ? 'all facilities' : 'selected facility'}</span><strong className="widget-kpi-value">{data?.live?.measurementCount ?? 0}</strong><span className="widget-kpi-sub">One modeled meter sample every 10 minutes</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Battery estimate</span><strong className="widget-kpi-value">{liveEstimate.current.batterySocPct == null ? 'Not modeled' : `${round1(liveEstimate.current.batterySocPct)}%`}</strong><span className="widget-kpi-sub">Projected from the inventory starting charge</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Simulated meter counter</span><strong className="widget-kpi-value">{Number(data?.live?.meterCounterKwh || 0).toFixed(3)} kWh</strong><span className="widget-kpi-sub">Cumulative modeled energy since the first sample, {facilityId === 'all' ? 'all facilities' : 'this facility'}</span></div></div>
+            <div className="widget-slot widget-slot-sm"><div className="widget-kpi"><span className="widget-card-title">Samples in selected period</span><strong className="widget-kpi-value">{data?.live?.measurementCount ?? 0}</strong><span className="widget-kpi-sub">One modeled meter sample every 10 minutes</span></div></div>
           </div>
           {liveEstimate.current.demandKw != null && <p className="widget-kpi-sub" style={{ marginTop: 12 }}>Dispatch order: available solar first, then charged batteries, facility generators, provider generators, and configured grid supply. Current: facility generator {liveEstimate.current.generatorKw?.toFixed(1)} kW · provider solar {liveEstimate.current.providerSolarKw?.toFixed(1)} kW · provider battery {liveEstimate.current.providerBatteryKw?.toFixed(1)} kW · provider generator {liveEstimate.current.providerGeneratorKw?.toFixed(1)} kW · provider grid {liveEstimate.current.providerGridImportKw?.toFixed(1)} kW · facility grid {liveEstimate.current.gridImportKw?.toFixed(1)} kW · unserved {liveEstimate.current.unservedKw?.toFixed(1)} kW</p>}
           {liveEstimate.current.unservedKw > 0 && <Badge tone="danger">Estimated shortfall: {liveEstimate.current.unservedKw.toFixed(1)} kW. Configured supply cannot cover modeled demand.</Badge>}
@@ -238,7 +235,7 @@ export function MonitoringPage({ onNotify }) {
                 {live?.latest && <span className="widget-kpi-sub">Requested {Number(live.latestRequestedDemandKw || 0).toFixed(1)} kW · delivered {Number(live.latestServedDemandKw || 0).toFixed(1)} kW · unserved {Number(live.latestUnservedKw || 0).toFixed(1)} kW</span>}
                 {live?.activePowerAlert && <span className="widget-kpi-sub">Critical outage alert: {live.activePowerAlert.status.toLowerCase()}</span>}
                 {(live?.powerState === 'POWER_UNAVAILABLE' || live?.powerState === 'PARTIAL_SUPPLY' || live?.activePowerAlert) && <Button variant="secondary" size="sm" onClick={() => navigate('/notifications')}>View outage alert</Button>}
-                <span className="widget-kpi-sub">This is a modeled supply state. The website does not physically switch the bank’s power.</span>
+                <span className="widget-kpi-sub">This is a modeled supply state. The website does not switch any equipment on or off.</span>
               </div>
             </Card>
           </div>
@@ -286,7 +283,7 @@ export function MonitoringPage({ onNotify }) {
               <span className="widget-card-title">Battery SoC / Anomalies</span>
               <div className="widget-kpi">
                 <div className="widget-kpi-value widget-kpi-value-accent">
-                  {latest?.batterySocPct != null ? `${latest.batterySocPct}%` : '—'}
+                  {latest?.batterySocPct != null ? `${round1(latest.batterySocPct)}%` : '—'}
                 </div>
                 <Badge tone={(data?.anomalies?.length ?? 0) > 0 ? 'amber' : 'green'}>
                   {data?.anomalies?.length ?? 0} anomalies
@@ -305,9 +302,9 @@ export function MonitoringPage({ onNotify }) {
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={data.history}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                      <XAxis dataKey="recordedAt" tickFormatter={chartTime} minTickGap={24} tick={{ fontSize: 11 }} />
                       <YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip />
+                      <Tooltip labelFormatter={chartTime} formatter={chartKw} />
                       <Legend />
                       <Area type="monotone" dataKey="requestedDemandKw" name="Requested demand (kW)" stroke="#111827" fill="#d1d5db" />
                       <Area type="monotone" dataKey="servedDemandKw" name="Supply delivered (kW)" stroke="#059669" fill="#a7f3d0" />
@@ -330,9 +327,9 @@ export function MonitoringPage({ onNotify }) {
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={data.history}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                      <XAxis dataKey="recordedAt" tickFormatter={chartTime} minTickGap={24} tick={{ fontSize: 11 }} />
                       <YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip />
+                      <Tooltip labelFormatter={chartTime} formatter={chartKw} />
                       <Legend />
                       {data.history.some((point) => point.sourceBreakdownComplete && point.solarUsedKw > 0) && <Bar dataKey="solarUsedKw" name="Solar used (kW)" stackId="src" fill="#10b981" />}
                       {data.history.some((point) => point.sourceBreakdownComplete && point.batteryDischargeKw > 0) && <Bar dataKey="batteryDischargeKw" name="Battery discharge (kW)" stackId="src" fill="#34d399" />}

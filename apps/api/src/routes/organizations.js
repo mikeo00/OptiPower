@@ -118,11 +118,7 @@ organizationRouter.get('/:organizationId/facilities', requireOrganization, async
 }));
 
 organizationRouter.post('/:organizationId/facilities', requireCsrf, requireOrganization, requireRole('OWNER', 'MANAGER'), asyncHandler(async (req, res) => {
-  const org = await prisma.organization.findUnique({
-    where: { id: req.tenant.organizationId },
-    select: { kind: true },
-  });
-  if (org?.kind === 'PROVIDER') {
+  if (req.tenant.kind === 'PROVIDER') {
     throw httpError(403, 'PROVIDER_CANNOT_CREATE_FACILITIES', 'Electricity Provider organizations cannot create consumer facilities');
   }
   const { name } = facilitySchema.parse(req.body);
@@ -167,6 +163,7 @@ organizationRouter.post('/:organizationId/workers', requireCsrf, requireOrganiza
   const passwordHash = await hashPassword(data.password);
   const worker = await prisma.$transaction(async (tx) => {
     let user = await tx.user.findUnique({ where: { email: data.email } });
+    const existingAccount = Boolean(user);
     if (!user) {
       user = await tx.user.create({
         data: { email: data.email, fullName: data.fullName, passwordHash },
@@ -199,6 +196,8 @@ organizationRouter.post('/:organizationId/workers', requireCsrf, requireOrganiza
       role: membership.role,
       createdAt: membership.createdAt,
       user: { id: user.id, email: user.email, fullName: user.fullName },
+      // The person keeps their own password; the one typed here was not applied.
+      existingAccount,
     };
   });
 
@@ -228,6 +227,7 @@ organizationRouter.delete('/:organizationId/members/:userId', requireCsrf, requi
       if (ownerCount <= 1) throw httpError(409, 'LAST_OWNER', 'An organization must keep at least one owner');
     }
     await tx.session.updateMany({ where: { userId: req.params.userId, activeOrganizationId: req.tenant.organizationId }, data: { activeOrganizationId: null } });
+    await tx.facilityAssignment.deleteMany({ where: { userId: req.params.userId, facility: { organizationId: req.tenant.organizationId } } });
     await tx.membership.delete({ where: { id: membership.id } });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   return success(res, { removed: true });

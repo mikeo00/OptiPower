@@ -1,5 +1,6 @@
 import amqplib from 'amqplib';
 import { env } from '../config/env.js';
+import { captureException } from './errorTracker.js';
 import { logger } from './logger.js';
 
 export const QUEUES = {
@@ -60,7 +61,7 @@ export async function enqueueJob(queueName, payload, { app } = {}) {
   if (handler) {
     setImmediate(() => {
       Promise.resolve(handler(payload, { app })).catch((err) => {
-        logger.error({ err, queueName, payload }, 'In-process background job failed');
+        captureException(err, { queueName, payload }, 'In-process background job failed');
       });
     });
     return { transport: 'in-process', queueName };
@@ -69,26 +70,24 @@ export async function enqueueJob(queueName, payload, { app } = {}) {
   throw new Error(`No handler registered for queue ${queueName}`);
 }
 
-export async function startRabbitConsumer(queueName, handler) {
-  if (!env.RABBITMQ_URL) {
-    throw new Error('RABBITMQ_URL is required to start the standalone RabbitMQ worker');
-  }
+export async function startRabbitConsumers(handlers) {
   const conn = await amqplib.connect(env.RABBITMQ_URL);
-  const channel = await conn.createChannel();
-  await channel.assertQueue(queueName, { durable: true });
-  await channel.prefetch(1);
-
-  channel.consume(queueName, async (msg) => {
-    if (!msg) return;
-    try {
-      const payload = JSON.parse(msg.content.toString('utf8'));
-      await handler(payload);
-      channel.ack(msg);
-    } catch (err) {
-      logger.error({ err, queueName }, 'RabbitMQ worker failed processing message');
-      channel.nack(msg, false, false);
-    }
-  });
-
-  return { conn, channel };
+  conn.on('error', (err) => logger.error({ err }, 'RabbitMQ connection error'));
+  for (const [queueName, handler] of Object.entries(handlers)) {
+    const channel = await conn.createChannel();
+    await channel.assertQueue(queueName, { durable: true });
+    await channel.prefetch(1);
+    await channel.consume(queueName, async (msg) => {
+      if (!msg) return;
+      try {
+        logger.info({ queueName }, 'Processing job');
+        await handler(JSON.parse(msg.content.toString('utf8')));
+        channel.ack(msg);
+      } catch (err) {
+        captureException(err, { queueName }, 'RabbitMQ worker failed processing message');
+        channel.nack(msg, false, false);
+      }
+    });
+  }
+  return conn;
 }

@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "architecture-audit": {
+      "commit": "d243763930b34aaff71366703d4916660d3e7452",
+      "computedHash": "05aa3dd4303d9b718d37d5603af9378c8a79bc5a512a5224847721d80eef8443",
+      "skillPath": "skills/architecture-audit/SKILL.md",
+      "source": "khasky/agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { asyncHandler, httpError } from '../lib/http.js';
 import { enqueueJob, QUEUES } from '../lib/jobQueue.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+import { facilityScope, requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { env } from '../config/env.js';
 
@@ -21,7 +21,7 @@ const runOptimizationSchema = z
     peakRate: z.coerce.number().min(0.01).max(5).optional(),
     peakStartHour: z.coerce.number().int().min(0).max(23).default(16),
     peakEndHour: z.coerce.number().int().min(0).max(23).default(21),
-    maxGridImportKw: z.coerce.number().positive().max(100_000).default(220),
+    maxGridImportKw: z.coerce.number().positive().max(100_000).optional(),
     minBatterySocPct: z.coerce.number().min(5).max(80).default(15),
     maxBatterySocPct: z.coerce.number().min(20).max(100).default(95),
     batteryChargeLimitKw: z.coerce.number().positive().max(50_000).optional(),
@@ -58,7 +58,7 @@ function optimizationAvailability({ isProvider, providerAssets = [], localAssets
       optimizationAssetTypes: [],
     };
   }
-  const availableAssets = assets.filter((asset) => {
+  const isUsable = (asset) => {
     if (['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) || Number(asset.capacityKw || 0) <= 0) return false;
     if (['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) &&
         (asset.fuelLevelLitres ?? asset.metadata?.fuelLevelLitres) != null &&
@@ -68,8 +68,10 @@ function optimizationAvailability({ isProvider, providerAssets = [], localAssets
       return Number(asset.metadata?.energyCapacityKwh) > 0 && asset.batteryChargePct != null;
     }
     return true;
-  });
-  const optimizationAssetTypes = [...new Set(availableAssets.map((asset) => asset.assetType))];
+  };
+  const availableAssets = assets.filter(isUsable);
+  const customerAssets = isProvider ? localAssets.filter(isUsable) : [];
+  const optimizationAssetTypes = [...new Set([...availableAssets, ...customerAssets].map((asset) => asset.assetType))];
   if (availableAssets.length > 0) return { canOptimize: true, optimizationReason: null, optimizationAssetTypes };
   if (assets.some((asset) => asset.assetType === 'BATTERY_STORAGE' && !['OFFLINE', 'FAULT'].includes(asset.status))) {
     return {
@@ -98,12 +100,10 @@ optimizationRouter.get(
   '/',
   requireRole('OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN'),
   asyncHandler(async (req, res) => {
-    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true, supplyAssets: true } });
-    const isProvider = org?.kind === 'PROVIDER';
+    const isProvider = req.tenant.kind === 'PROVIDER';
+    const org = isProvider ? await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { supplyAssets: true } }) : null;
     const isTechnician = req.tenant.role === 'TECHNICIAN';
-    const facilityWhere = isProvider
-      ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
-      : { organizationId: req.tenant.organizationId };
+    const facilityWhere = facilityScope(req.tenant);
     const facilityId =
       typeof req.query.facilityId === 'string' && req.query.facilityId !== 'all'
         ? req.query.facilityId
@@ -158,9 +158,8 @@ optimizationRouter.get(
         run.assumptions?.demandSource === 'RECENT_MEASUREMENTS' ||
         (String(run.assumptions?.demandSource || '').startsWith('LATEST_FORECAST') && ['BASELINE', 'MODEL'].includes(run.assumptions?.forecastOrigin))
       )).slice(0, 20).map((run) => {
-        const assets = run.inputs?.optimizerActorKind === 'PROVIDER'
-          ? (Array.isArray(run.facility.provider?.supplyAssets) ? run.facility.provider.supplyAssets : [])
-          : run.facility.energyAssets.filter((asset) => !['OFFLINE', 'FAULT'].includes(asset.status));
+        const providerAssets = run.inputs?.optimizerActorKind === 'PROVIDER' ? run.facility.provider?.supplyAssets : null;
+        const assets = [...run.facility.energyAssets, ...(Array.isArray(providerAssets) ? providerAssets : [])];
         const types = new Set(assets.filter((asset) => !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status)).map((asset) => asset.assetType));
         const hasBattery = assets.some((asset) =>
           asset.assetType === 'BATTERY_STORAGE' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) &&
@@ -235,13 +234,11 @@ optimizationRouter.post(
       throw httpError(404, 'NOT_FOUND', 'Simulation optimization is unavailable');
     }
 
-    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true, supplyAssets: true } });
+    const isProvider = req.tenant.kind === 'PROVIDER';
     const facility = await prisma.facility.findFirst({
       where: {
         id: parsed.data.facilityId,
-        ...(org?.kind === 'PROVIDER'
-          ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
-          : { organizationId: req.tenant.organizationId }),
+        ...facilityScope(req.tenant),
       },
       select: {
         id: true, name: true, organizationId: true, providerConnectionStatus: true,
@@ -252,15 +249,15 @@ optimizationRouter.post(
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
     const availability = optimizationAvailability({
-      isProvider: org?.kind === 'PROVIDER',
-      providerAssets: org?.kind === 'PROVIDER' && Array.isArray(org.supplyAssets) ? org.supplyAssets : [],
+      isProvider,
+      providerAssets: isProvider && Array.isArray(facility.provider?.supplyAssets) ? facility.provider.supplyAssets : [],
       localAssets: facility.energyAssets.filter((asset) => !['OFFLINE', 'FAULT'].includes(asset.status)),
       providerConnectionStatus: facility.providerConnectionStatus,
     });
     if (!availability.canOptimize) throw httpError(409, 'OPTIMIZATION_ASSETS_REQUIRED', availability.optimizationReason);
 
     const { facilityId, name, objective, ...inputs } = parsed.data;
-    inputs.optimizerActorKind = org?.kind === 'PROVIDER' ? 'PROVIDER' : 'ORGANIZATION';
+    inputs.optimizerActorKind = isProvider ? 'PROVIDER' : 'ORGANIZATION';
     const run = await prisma.optimizationRun.create({
       data: {
         organizationId: req.tenant.organizationId,

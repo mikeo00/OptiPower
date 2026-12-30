@@ -32,6 +32,13 @@ const createMessageSchema = z.object({
   isInternalNote: z.boolean().optional().default(false),
 });
 
+// Internal notes are for staff of the organization that wrote them, never the other party on the ticket.
+function visibleMessages({ organizationId, role }) {
+  return ['OWNER', 'MANAGER', 'SUPPORT'].includes(role)
+    ? { OR: [{ isInternalNote: false }, { organizationId }] }
+    : { isInternalNote: false };
+}
+
 supportRouter.use(requireAuth, requireOrganization);
 
 supportRouter.get(
@@ -58,7 +65,7 @@ supportRouter.get(
           facility: { select: { id: true, name: true } },
           createdBy: { select: { id: true, fullName: true, email: true } },
           assignedTo: { select: { id: true, fullName: true, email: true } },
-          _count: { select: { messages: true } },
+          _count: { select: { messages: { where: visibleMessages(req.tenant) } } },
         },
         orderBy: { lastMessageAt: 'desc' },
         take: 40,
@@ -121,7 +128,6 @@ supportRouter.get(
   '/tickets/:ticketId',
   requireRole('OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT'),
   asyncHandler(async (req, res) => {
-    const canSeeInternal = ['OWNER', 'MANAGER', 'SUPPORT'].includes(req.tenant.role);
     const ticket = await prisma.supportTicket.findFirst({
       where: {
         id: req.params.ticketId,
@@ -137,7 +143,7 @@ supportRouter.get(
         createdBy: { select: { id: true, fullName: true, email: true } },
         assignedTo: { select: { id: true, fullName: true, email: true } },
         messages: {
-          where: canSeeInternal ? undefined : { isInternalNote: false },
+          where: visibleMessages(req.tenant),
           include: { sender: { select: { id: true, fullName: true, email: true } } },
           orderBy: { createdAt: 'asc' },
         },

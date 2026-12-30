@@ -1,19 +1,25 @@
 import { captureException } from '../lib/errorTracker.js';
-import { logger } from '../lib/logger.js';
 
 export function notFoundHandler(_req, res) {
   res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Route not found' } });
 }
 
-export function errorHandler(error, req, res, _next) {
-  const status = Number.isInteger(error.status) ? error.status : error?.name === 'ZodError' ? 400 : ['P2002', 'P2034'].includes(error?.code) ? 409 : 500;
-  const code = error.code && typeof error.code === 'string' && !['P2002', 'P2034'].includes(error.code) ? error.code : error?.name === 'ZodError' ? 'VALIDATION_ERROR' : status === 409 ? 'CONFLICT' : 'INTERNAL_ERROR';
-  if (status >= 500) {
-    logger.error({ err: error, path: req?.originalUrl, method: req?.method, requestId: req?.id }, 'Unhandled request error');
-    captureException(error, { path: req?.originalUrl, method: req?.method, requestId: req?.id });
+// Database and validation errors get a plain message; their own text exposes table and field details.
+function publicError(error) {
+  if (Number.isInteger(error?.status)) return { status: error.status, code: error.code || 'REQUEST_FAILED', message: error.message };
+  if (error?.name === 'ZodError') {
+    const issue = error.issues?.[0];
+    const field = issue?.path?.join('.');
+    return { status: 400, code: 'VALIDATION_ERROR', message: issue ? `${field ? `${field}: ` : ''}${issue.message}` : 'Check the values you entered' };
   }
-  res.status(status).json({
-    success: false,
-    error: { code, message: status === 500 ? 'An unexpected error occurred' : error.message },
-  });
+  if (error?.code === 'P2002') return { status: 409, code: 'CONFLICT', message: 'This record already exists' };
+  if (error?.code === 'P2034') return { status: 409, code: 'CONFLICT', message: 'This record was changed at the same time. Try again.' };
+  if (error?.code === 'P2025') return { status: 404, code: 'NOT_FOUND', message: 'This record no longer exists' };
+  return { status: 500, code: 'INTERNAL_ERROR', message: 'An unexpected error occurred' };
+}
+
+export function errorHandler(error, req, res, _next) {
+  const { status, code, message } = publicError(error);
+  if (status >= 500) captureException(error, { path: req?.originalUrl?.split('?')[0], method: req?.method, requestId: req?.id });
+  res.status(status).json({ success: false, error: { code, message } });
 }

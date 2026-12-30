@@ -1,17 +1,18 @@
 import { prisma } from '../lib/prisma.js';
-import { logger } from '../lib/logger.js';
+import { captureException } from '../lib/errorTracker.js';
 import { broadcastOrgEvent } from '../lib/realtime.js';
+import { energyBuckets } from './energyRollup.js';
+import { hourlyRate, tariffRate } from './tariffs.js';
 
 export function parseTariffRate(energyTariff = '') {
-  const match = String(energyTariff).match(/\$?\s*(\d+(?:\.\d+)?)\s*\/\s*kWh/i);
-  return match ? Number(match[1]) : 0.56;
+  return tariffRate(energyTariff) ?? 0.56;
 }
 
 function round2(value) {
   return Math.round(value * 100) / 100;
 }
 
-function getBucketKey(date, granularity) {
+export function getBucketKey(date, granularity) {
   const d = new Date(date);
   if (granularity === 'DAILY') {
     d.setUTCHours(0, 0, 0, 0);
@@ -35,15 +36,34 @@ function stepDate(baseDate, steps, granularity) {
   return d;
 }
 
-function diurnalFactor(date, granularity) {
-  if (granularity === 'DAILY') {
-    const day = date.getUTCDay();
-    return day === 0 || day === 6 ? 0.84 : 1.05;
+function slotOf(date, granularity) {
+  if (granularity === 'DAILY') return date.getUTCDay();
+  if (granularity === 'TEN_MINUTES') return date.getUTCHours() * 6 + Math.floor(date.getUTCMinutes() / 10);
+  return date.getUTCHours();
+}
+
+function meansBySlot(history, granularity) {
+  const slots = new Map();
+  for (const item of history) {
+    const slot = slotOf(new Date(item.timestamp), granularity);
+    const entry = slots.get(slot) ?? { kwh: 0, demandKw: 0, count: 0 };
+    entry.kwh += item.actualKwh;
+    entry.demandKw += item.actualDemandKw;
+    entry.count += 1;
+    slots.set(slot, entry);
   }
-  const hour = date.getUTCHours();
-  if (hour >= 8 && hour <= 18) return 1.18;
-  if (hour >= 19 && hour <= 22) return 1.04;
-  return 0.76;
+  return new Map([...slots].map(([slot, { kwh, demandKw, count }]) => [slot, { kwh: kwh / count, demandKw: demandKw / count, count }]));
+}
+
+// How far each hour or weekday usually sits from the average, learned from this facility.
+// A slot seen only once is treated as average.
+function seasonalFactors(history, granularity) {
+  const meanKwh = history.reduce((sum, item) => sum + item.actualKwh, 0) / history.length;
+  const slots = meansBySlot(history, granularity);
+  return (date) => {
+    const slot = slots.get(slotOf(date, granularity));
+    return slot?.count >= 2 && meanKwh > 0 ? slot.kwh / meanKwh : 1;
+  };
 }
 
 export function aggregateMeasurements(measurements, granularity) {
@@ -74,7 +94,25 @@ export function aggregateMeasurements(measurements, granularity) {
     }));
 }
 
-function computeErrors(actuals, predictions) {
+// Completed buckets only: the partial total of the bucket in progress would look like a drop in use.
+export async function loadHistory({ facilityId, granularity, since }) {
+  const rows = await energyBuckets({
+    facilityIds: [facilityId],
+    since,
+    until: new Date(Date.parse(getBucketKey(new Date(), granularity)) - 1),
+    bucketMinutes: granularity === 'TEN_MINUTES' ? 10 : 60,
+  });
+  const buckets = aggregateMeasurements(rows.map((row) => ({
+    recordedAt: row.start,
+    consumptionKwh: row.kwh,
+    powerDemandKw: row.powerDemandKw,
+    unservedKw: row.unservedKw,
+    dataSource: row.meteredCount ? 'SENSOR' : 'MODELLED',
+  })), granularity);
+  return { rows, buckets };
+}
+
+export function computeErrors(actuals, predictions) {
   if (!actuals.length || actuals.length !== predictions.length) {
     return { maeKwh: null, mapePct: null, rmseKwh: null };
   }
@@ -111,26 +149,14 @@ function runSeasonalMovingAverage({ history, granularity, horizonCount, startAft
   const variance = recent.reduce((sum, p) => sum + (p.actualKwh - meanKwh) ** 2, 0) / Math.max(1, recent.length);
   const stdKwh = Math.max(meanKwh * 0.08, Math.sqrt(variance));
 
-  const bySlot = new Map();
-  for (const item of history) {
-    const d = new Date(item.timestamp);
-    const slot = granularity === 'DAILY' ? d.getUTCDay() : granularity === 'TEN_MINUTES' ? d.getUTCHours() * 6 + Math.floor(d.getUTCMinutes() / 10) : d.getUTCHours();
-    const list = bySlot.get(slot) ?? [];
-    list.push(item);
-    bySlot.set(slot, list);
-  }
+  const slots = meansBySlot(history, granularity);
 
   const points = [];
   for (let h = 1; h <= horizonCount; h += 1) {
     const targetAt = stepDate(startAfter, h, granularity);
-    const slot = granularity === 'DAILY' ? targetAt.getUTCDay() : granularity === 'TEN_MINUTES' ? targetAt.getUTCHours() * 6 + Math.floor(targetAt.getUTCMinutes() / 10) : targetAt.getUTCHours();
-    const slotItems = bySlot.get(slot);
-    const predictedKwh = slotItems?.length
-      ? round2(slotItems.reduce((s, x) => s + x.actualKwh, 0) / slotItems.length)
-      : round2(meanKwh * diurnalFactor(targetAt, granularity));
-    const predictedDemandKw = slotItems?.length
-      ? round2(slotItems.reduce((s, x) => s + x.actualDemandKw, 0) / slotItems.length)
-      : round2(meanDemandKw * diurnalFactor(targetAt, granularity));
+    const slot = slots.get(slotOf(targetAt, granularity));
+    const predictedKwh = round2(slot?.kwh ?? meanKwh);
+    const predictedDemandKw = round2(slot?.demandKw ?? meanDemandKw);
     const margin = 1.64 * stdKwh * (1 + h * 0.015);
     points.push({
       targetAt,
@@ -152,19 +178,25 @@ function runSeasonalMovingAverage({ history, granularity, horizonCount, startAft
 function runExponentialSmoothing({ history, granularity, horizonCount, startAfter }) {
   const alpha = 0.42;
   const beta = 0.15;
-  let level = history[0].actualKwh;
-  let trend = history.length > 1 ? history[1].actualKwh - history[0].actualKwh : 0;
-  let demandLevel = history[0].actualDemandKw;
+  const factorAt = seasonalFactors(history, granularity);
+  // Smooth the level without its daily or weekly pattern, then put the pattern back in the forecast.
+  // A slot that is normally near zero says nothing about the level and is skipped.
+  const levels = history.flatMap((item) => {
+    const factor = factorAt(new Date(item.timestamp));
+    return factor < 0.05 ? [] : [{ kwh: item.actualKwh / factor, demandKw: item.actualDemandKw / factor }];
+  });
+  let level = levels[0]?.kwh ?? 0;
+  let trend = levels.length > 1 ? levels[1].kwh - levels[0].kwh : 0;
+  let demandLevel = levels[0]?.demandKw ?? 0;
 
   const residuals = [];
-  for (let i = 1; i < history.length; i += 1) {
+  for (const item of levels.slice(1)) {
     const forecast = level + trend;
-    const actual = history[i].actualKwh;
-    residuals.push(actual - forecast);
+    residuals.push(item.kwh - forecast);
     const prevLevel = level;
-    level = alpha * actual + (1 - alpha) * (level + trend);
+    level = alpha * item.kwh + (1 - alpha) * forecast;
     trend = beta * (level - prevLevel) + (1 - beta) * trend;
-    demandLevel = alpha * history[i].actualDemandKw + (1 - alpha) * demandLevel;
+    demandLevel = alpha * item.demandKw + (1 - alpha) * demandLevel;
   }
 
   const rmse = residuals.length
@@ -175,7 +207,7 @@ function runExponentialSmoothing({ history, granularity, horizonCount, startAfte
   const points = [];
   for (let h = 1; h <= horizonCount; h += 1) {
     const targetAt = stepDate(startAfter, h, granularity);
-    const seasonal = diurnalFactor(targetAt, granularity);
+    const seasonal = factorAt(targetAt);
     const dampedTrend = trend * Math.min(h, 6) * 0.35;
     const predictedKwh = round2(Math.max(0, (level + dampedTrend) * seasonal));
     const predictedDemandKw = round2(Math.max(0, demandLevel * seasonal));
@@ -193,7 +225,7 @@ function runExponentialSmoothing({ history, granularity, horizonCount, startAfte
     origin: 'MODEL',
     points,
     residualStdKwh: round2(stdKwh),
-    note: 'Double exponential smoothing (Holt trend + diurnal seasonality) trained on historical measurements.',
+    note: 'Double exponential smoothing (Holt trend) with the daily or weekly pattern learned from the facility history.',
   };
 }
 
@@ -217,7 +249,7 @@ export const FORECAST_ALGORITHMS = {
 export async function executeForecastRun(forecastRunId, { app } = {}) {
   const run = await prisma.forecastRun.findUnique({
     where: { id: forecastRunId },
-    include: { facility: true },
+    include: { facility: { include: { providerTariffPlan: true } } },
   });
   if (!run) return null;
 
@@ -227,30 +259,20 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
   });
 
   try {
-  const lookbackDays = run.granularity === 'DAILY' ? 90 : run.granularity === 'TEN_MINUTES' ? 7 : 30;
-    const since = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000);
-    const rawMeasurements = await prisma.energyMeasurement.findMany({
-      where: {
-        organizationId: run.organizationId,
-        facilityId: run.facilityId,
-        dataSource: { not: 'SIMULATED' },
-        recordedAt: { gte: since },
-      },
-      orderBy: { recordedAt: 'desc' },
-      take: 2000,
-    });
-    const measurements = rawMeasurements.reverse();
-
-    const history = aggregateMeasurements(measurements, run.granularity);
+    const lookbackDays = run.granularity === 'DAILY' ? 90 : run.granularity === 'TEN_MINUTES' ? 7 : 30;
+    const currentBucket = getBucketKey(new Date(), run.granularity);
+    const since = new Date(getBucketKey(new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000), run.granularity));
+    const { rows: measurements, buckets: history } = await loadHistory({ facilityId: run.facilityId, granularity: run.granularity, since });
     const activeAlgo = FORECAST_ALGORITHMS[run.algorithm];
     if (!activeAlgo) throw new Error('This forecast algorithm is retired. Run a new baseline or smoothing forecast.');
     if (history.length < activeAlgo.minBuckets) {
       throw new Error(`Insufficient measured history: ${activeAlgo.label} requires ${activeAlgo.minBuckets} completed ${run.granularity.toLowerCase()} buckets; found ${history.length}.`);
     }
 
-    const startAfter = history.length
-      ? new Date(history[history.length - 1].timestamp)
-      : new Date(getBucketKey(new Date(), run.granularity));
+    // The day recording started is partial as well.
+    if (run.granularity === 'DAILY' && history.length > activeAlgo.minBuckets && measurements[0].start.getUTCHours() > 0) history.shift();
+
+    const startAfter = stepDate(currentBucket, -1, run.granularity);
 
     const result = activeAlgo.run({
       facility: run.facility,
@@ -287,15 +309,16 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
       }
     }
 
-    const tariffRate = parseTariffRate(run.facility.energyTariff);
+    // Own solar, battery and generator energy is not billed, so only the share usually bought is priced.
+    const known = measurements.filter((row) => row.sourcesComplete);
+    const knownKwh = known.reduce((sum, row) => sum + row.kwh, 0);
+    const purchasedShare = knownKwh > 0 ? known.reduce((sum, row) => sum + row.purchasedKwh, 0) / knownKwh : 1;
+    const rateAt = (date) => hourlyRate(run.facility, date) ?? parseTariffRate(run.facility.energyTariff);
+    const dayRate = Array.from({ length: 24 }, (_, hour) => rateAt(new Date(Date.UTC(2026, 0, 1, hour)))).reduce((sum, rate) => sum + rate, 0) / 24;
     const enrichedPoints = result.points.map((pt) => ({
       forecastRunId: run.id,
-      targetAt: pt.targetAt,
-      predictedKwh: pt.predictedKwh,
-      predictedDemandKw: pt.predictedDemandKw,
-      lowerBoundKwh: pt.lowerBoundKwh,
-      upperBoundKwh: pt.upperBoundKwh,
-      predictedCostUsd: round2(pt.predictedKwh * tariffRate),
+      ...pt,
+      predictedCostUsd: round2(pt.predictedKwh * purchasedShare * (run.granularity === 'DAILY' ? dayRate : rateAt(pt.targetAt))),
     }));
 
     const forecastedTotalKwh = round2(enrichedPoints.reduce((s, p) => s + p.predictedKwh, 0));
@@ -319,7 +342,9 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
           rmseKwh: errorMetrics.rmseKwh,
           historicalSeries: history.slice(-48),
           assumptions: {
-            tariffRateUsdPerKwh: tariffRate,
+            tariffRateUsdPerKwh: round2(dayRate),
+            tariffIsDefault: hourlyRate(run.facility, new Date()) == null && tariffRate(run.facility.energyTariff) == null,
+            purchasedSharePct: round2(purchasedShare * 100),
             historicalBucketsUsed: history.length,
             requestedAlgorithm: activeAlgo.id,
             note: result.note,
@@ -349,7 +374,7 @@ export async function executeForecastRun(forecastRunId, { app } = {}) {
 
     return completed;
   } catch (err) {
-    logger.error({ err, forecastRunId: run.id }, 'Forecast run failed');
+    captureException(err, { forecastRunId: run.id }, 'Forecast run failed');
     await prisma.forecastRun.update({
       where: { id: run.id },
       data: {

@@ -39,6 +39,15 @@ async function readResponse(response) {
   return body.data;
 }
 
+// A refresh token works once. Without one refresh at a time across tabs, the slower tab would end the session.
+let refreshing;
+function refreshSession() {
+  const run = async () => (await send('/auth/me', {})).ok || (await send('/auth/refresh', { method: 'POST' })).ok;
+  if (globalThis.navigator?.locks) return globalThis.navigator.locks.request('optipower-session-refresh', run);
+  refreshing ??= run().finally(() => { refreshing = undefined; });
+  return refreshing;
+}
+
 export async function apiRequest(path, options = {}, mayRefresh = true) {
   let response;
   try { response = await send(path, options); }
@@ -46,8 +55,7 @@ export async function apiRequest(path, options = {}, mayRefresh = true) {
 
   if (response.status === 401 && mayRefresh && !['/auth/login', '/auth/register', '/auth/refresh', '/auth/password-reset/request', '/auth/password-reset/complete'].includes(path)) {
     try {
-      const refresh = await send('/auth/refresh', { method: 'POST' });
-      if (refresh.ok) response = await send(path, options);
+      if (await refreshSession()) response = await send(path, options);
     } catch { /* Preserve the original unauthorized response below. */ }
   }
   return readResponse(response);
@@ -60,8 +68,7 @@ export async function apiDownload(path, fallbackFilename) {
 
   if (response.status === 401) {
     try {
-      const refresh = await send('/auth/refresh', { method: 'POST' });
-      if (refresh.ok) response = await send(path, {});
+      if (await refreshSession()) response = await send(path, {});
     } catch { /* Preserve original 401 */ }
   }
   if (!response.ok) {

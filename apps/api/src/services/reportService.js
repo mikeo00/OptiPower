@@ -1,25 +1,76 @@
 import { prisma } from '../lib/prisma.js';
+import { captureException } from '../lib/errorTracker.js';
 import { logger } from '../lib/logger.js';
 import { broadcastOrgEvent } from '../lib/realtime.js';
-import { parseTariffRate } from './forecastingEngine.js';
-import { measurementSourceKwh } from './sourceAttribution.js';
+import { env } from '../config/env.js';
+import { facilityScope } from '../middleware/auth.js';
+import { sendAlertEmail } from './emailService.js';
+import { energyBuckets } from './energyRollup.js';
+import { hourlyRate, localParts } from './tariffs.js';
 
 function round2(v) {
   return Math.round(v * 100) / 100;
 }
 
-function toCsv(columns, rows) {
+export function toCsv(columns, rows) {
   const escape = (val) => {
-    const s = String(val ?? '');
-    return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+    // A spreadsheet runs text that starts with these characters as a formula.
+    const s = typeof val === 'string' && /^[=+\-@\t\r]/.test(val) ? `'${val}` : String(val ?? '');
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const header = columns.map(escape).join(',');
   const body = rows.map((row) => columns.map((col) => escape(row[col])).join(',')).join('\n');
   return `${header}\n${body}`;
 }
 
-export async function executeReportJob(reportId, { app } = {}) {
-  const report = await prisma.report.findUnique({ where: { id: reportId } });
+const SOURCES = ['solarKwh', 'batteryKwh', 'generatorKwh', 'gridKwh', 'unattributedKwh', 'purchasedKwh'];
+
+function totals(rows) {
+  const total = { count: 0, kwh: 0, costUsd: 0, sourcesComplete: true, peakKw: 0, ...Object.fromEntries(SOURCES.map((field) => [field, 0])) };
+  // Facilities peak at different times, so demand is added hour by hour before taking the peak.
+  const demand = new Map();
+  for (const row of rows) {
+    total.count += row.count;
+    total.kwh += row.kwh;
+    for (const field of SOURCES) total[field] += row[field];
+    // An unknown price or source makes the total cost unknown, not lower.
+    total.costUsd = total.costUsd == null || row.costUsd == null ? null : total.costUsd + row.costUsd;
+    total.sourcesComplete &&= row.sourcesComplete;
+    demand.set(+row.start, (demand.get(+row.start) ?? 0) + row.peakKw);
+  }
+  total.peakKw = Math.max(0, ...demand.values());
+  return total;
+}
+
+function energyColumns(total) {
+  return {
+    'Consumption kWh': round2(total.kwh),
+    'Solar kWh': round2(total.solarKwh),
+    'Battery kWh': round2(total.batteryKwh),
+    'Generator kWh': round2(total.generatorKwh),
+    'Grid kWh': round2(total.gridKwh),
+    'Unallocated kWh': round2(total.unattributedKwh),
+    'Purchased kWh': total.sourcesComplete ? round2(total.purchasedKwh) : 'N/A',
+    'Est Cost USD': total.costUsd == null ? 'N/A' : round2(total.costUsd),
+    'Carbon kgCO2e': total.sourcesComplete ? round2(total.gridKwh * 0.41) : 'N/A',
+    'Peak Demand kW': round2(total.peakKw),
+  };
+}
+
+const orNull = (value) => value === 'N/A' ? null : value;
+
+function groupRows(rows, keyOf) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return groups;
+}
+
+export async function executeReportJob(reportId, { app, recipientEmail } = {}) {
+  const report = await prisma.report.findUnique({ where: { id: reportId }, include: { organization: { select: { kind: true } } } });
   if (!report) return null;
 
   await prisma.report.update({
@@ -30,22 +81,17 @@ export async function executeReportJob(reportId, { app } = {}) {
   try {
     const facilities = await prisma.facility.findMany({
       where: {
-        organizationId: report.organizationId,
+        ...facilityScope({ organizationId: report.organizationId, kind: report.organization.kind }),
         ...(report.facilityId ? { id: report.facilityId } : {}),
       },
+      include: { providerTariffPlan: true },
       orderBy: { name: 'asc' },
     });
     const facilityMap = new Map(facilities.map((f) => [f.id, f]));
-
-    const measurements = await prisma.energyMeasurement.findMany({
-      where: {
-        organizationId: report.organizationId,
-        dataSource: { not: 'SIMULATED' },
-        ...(report.facilityId ? { facilityId: report.facilityId } : {}),
-        recordedAt: { gte: report.startDate, lte: report.endDate },
-      },
-      orderBy: { recordedAt: 'asc' },
-      take: 5000,
+    const facilityIds = facilities.map((f) => f.id);
+    const loadHours = async () => (await energyBuckets({ facilityIds, since: report.startDate, until: report.endDate })).map((row) => {
+      const rate = row.purchasedKwh > 0 ? hourlyRate(facilityMap.get(row.facilityId), row.start) : 0;
+      return { ...row, costUsd: rate == null || !row.sourcesComplete ? null : row.purchasedKwh * rate };
     });
 
     let summary = {};
@@ -56,9 +102,9 @@ export async function executeReportJob(reportId, { app } = {}) {
     if (report.reportType === 'FORECASTING') {
       const runs = await prisma.forecastRun.findMany({
         where: {
-          organizationId: report.organizationId,
+          facilityId: { in: facilityIds },
           origin: { not: 'SIMULATED' },
-          ...(report.facilityId ? { facilityId: report.facilityId } : {}),
+          status: 'COMPLETED',
           createdAt: { gte: report.startDate, lte: report.endDate },
         },
         include: { facility: { select: { name: true } } },
@@ -91,7 +137,8 @@ export async function executeReportJob(reportId, { app } = {}) {
       const allRuns = await prisma.optimizationRun.findMany({
         where: {
           organizationId: report.organizationId,
-          ...(report.facilityId ? { facilityId: report.facilityId } : {}),
+          facilityId: { in: facilityIds },
+          status: 'COMPLETED',
           createdAt: { gte: report.startDate, lte: report.endDate },
         },
         include: { facility: { select: { name: true } } },
@@ -105,9 +152,9 @@ export async function executeReportJob(reportId, { app } = {}) {
         Facility: r.facility?.name ?? '—',
         Scenario: r.name,
         Objective: r.objective,
-        'Baseline USD': r.baselineCostUsd ?? 0,
-        'Optimized USD': r.optimizedCostUsd ?? 0,
-        'Savings USD': r.estimatedSavingsUsd ?? 0,
+        'Baseline USD': r.baselineCostUsd ?? 'N/A',
+        'Optimized USD': r.optimizedCostUsd ?? 'N/A',
+        'Savings USD': r.estimatedSavingsUsd ?? 'N/A',
         'Peak Reduction kW': r.peakReductionKw ?? 0,
       }));
       chartData = runs.slice(0, 12).map((r) => ({
@@ -123,134 +170,37 @@ export async function executeReportJob(reportId, { app } = {}) {
           : 0,
       };
     } else if (report.reportType === 'FACILITY_COMPARISON') {
-      const byFacility = new Map();
-      for (const f of facilities) {
-        byFacility.set(f.id, {
-          facility: f.name,
-          tariff: parseTariffRate(f.energyTariff),
-          kwh: 0,
-          renewableKwh: 0,
-          batteryKwh: 0,
-          generatorKwh: 0,
-          gridImportKwh: 0,
-          unattributedKwh: 0,
-          gridCostUsd: 0,
-          gridCostComplete: true,
-          peakKw: 0,
-          count: 0,
-        });
-      }
-      for (const m of measurements) {
-        const entry = byFacility.get(m.facilityId);
-        if (!entry) continue;
-        entry.kwh += Number(m.consumptionKwh || 0);
-        const sources = measurementSourceKwh(m);
-        entry.renewableKwh += sources.solarKwh;
-        entry.batteryKwh += sources.batteryKwh;
-        entry.generatorKwh += sources.generatorKwh;
-        entry.gridImportKwh += sources.gridKwh;
-        entry.unattributedKwh += sources.unattributedKwh;
-        if (m.sourceBreakdownComplete && entry.tariff != null) entry.gridCostUsd += sources.gridKwh * entry.tariff;
-        else entry.gridCostComplete = false;
-        entry.peakKw = Math.max(entry.peakKw, Number(m.powerDemandKw || 0) + Number(m.unservedKw || 0));
-        entry.count += 1;
-      }
-
-      columns = ['Facility', 'Measurements', 'Consumption kWh', 'Solar kWh', 'Battery kWh', 'Generator kWh', 'Grid kWh', 'Unallocated kWh', 'Est Grid Cost USD', 'Peak Demand kW', 'Carbon kgCO2e'];
-      rows = [...byFacility.values()].map((e) => ({
-        Facility: e.facility,
-        Measurements: e.count,
-        'Consumption kWh': round2(e.kwh),
-        'Solar kWh': round2(e.renewableKwh),
-        'Battery kWh': round2(e.batteryKwh),
-        'Generator kWh': round2(e.generatorKwh),
-        'Grid kWh': round2(e.gridImportKwh),
-        'Unallocated kWh': round2(e.unattributedKwh),
-        'Est Grid Cost USD': e.gridCostComplete ? round2(e.gridCostUsd) : 'N/A',
-        'Peak Demand kW': round2(e.peakKw),
-        'Carbon kgCO2e': e.gridCostComplete ? round2(e.gridImportKwh * 0.41) : 'N/A',
-      }));
-      chartData = rows.map((r) => ({
-        label: r.Facility,
-        value: r['Consumption kWh'],
-        secondary: r['Est Grid Cost USD'] === 'N/A' ? null : r['Est Grid Cost USD'],
-      }));
+      const byFacility = groupRows(await loadHours(), (row) => row.facilityId);
+      columns = ['Facility', 'Measurements', ...Object.keys(energyColumns(totals([])))];
+      rows = facilities.map((facility) => {
+        const total = totals(byFacility.get(facility.id) ?? []);
+        return { Facility: facility.name, Measurements: total.count, ...energyColumns(total) };
+      });
+      chartData = rows.map((r) => ({ label: r.Facility, value: r['Consumption kWh'], secondary: orNull(r['Est Cost USD']) }));
       summary = {
         facilitiesCompared: rows.length,
         totalConsumptionKwh: round2(rows.reduce((s, r) => s + r['Consumption kWh'], 0)),
-        totalGridCostUsd: rows.every((r) => r['Est Grid Cost USD'] !== 'N/A')
-          ? round2(rows.reduce((s, r) => s + r['Est Grid Cost USD'], 0))
-          : null,
+        totalCostUsd: rows.every((r) => r['Est Cost USD'] !== 'N/A') ? round2(rows.reduce((s, r) => s + r['Est Cost USD'], 0)) : null,
       };
     } else {
-      // ENERGY_CONSUMPTION, ENERGY_COST, RENEWABLE_ENERGY, CARBON_EMISSIONS aggregated by day
-      const byDay = new Map();
-      for (const m of measurements) {
-        const day = new Date(m.recordedAt).toISOString().slice(0, 10);
-        const fac = facilityMap.get(m.facilityId);
-        const tariff = parseTariffRate(fac?.energyTariff);
-        const entry = byDay.get(day) ?? {
-          day,
-          consumptionKwh: 0,
-          costUsd: 0,
-          gridCostComplete: true,
-          renewableKwh: 0,
-          gridImportKwh: 0,
-          batteryKwh: 0,
-          generatorKwh: 0,
-          unattributedKwh: 0,
-          carbonKg: 0,
-          peakKw: 0,
-        };
-        const kwh = Number(m.consumptionKwh || 0);
-        const sources = measurementSourceKwh(m);
-        entry.consumptionKwh += kwh;
-        if (m.sourceBreakdownComplete && tariff != null) entry.costUsd += sources.gridKwh * tariff;
-        else entry.gridCostComplete = false;
-        entry.renewableKwh += sources.solarKwh;
-        entry.batteryKwh += sources.batteryKwh;
-        entry.generatorKwh += sources.generatorKwh;
-        entry.gridImportKwh += sources.gridKwh;
-        entry.unattributedKwh += sources.unattributedKwh;
-        if (m.sourceBreakdownComplete) entry.carbonKg += sources.gridKwh * 0.41;
-        entry.peakKw = Math.max(entry.peakKw, Number(m.powerDemandKw || 0) + Number(m.unservedKw || 0));
-        byDay.set(day, entry);
-      }
-
-      const days = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
-      columns = ['Date', 'Consumption kWh', 'Solar kWh', 'Battery kWh', 'Generator kWh', 'Grid kWh', 'Unallocated kWh', 'Est Grid Cost USD', 'Carbon kgCO2e', 'Peak kW'];
-      rows = days.map((d) => ({
-        Date: d.day,
-        'Consumption kWh': round2(d.consumptionKwh),
-        'Solar kWh': round2(d.renewableKwh),
-        'Battery kWh': round2(d.batteryKwh),
-        'Generator kWh': round2(d.generatorKwh),
-        'Grid kWh': round2(d.gridImportKwh),
-        'Unallocated kWh': round2(d.unattributedKwh),
-        'Est Grid Cost USD': d.gridCostComplete ? round2(d.costUsd) : 'N/A',
-        'Carbon kgCO2e': d.gridCostComplete ? round2(d.carbonKg) : 'N/A',
-        'Peak kW': round2(d.peakKw),
-      }));
-
-      chartData = days.map((d) => ({
-        label: d.day,
-        value:
-          report.reportType === 'ENERGY_COST'
-                ? (d.gridCostComplete ? round2(d.costUsd) : 0)
-            : report.reportType === 'RENEWABLE_ENERGY'
-              ? round2(d.renewableKwh)
-              : report.reportType === 'CARBON_EMISSIONS'
-                ? round2(d.carbonKg)
-                : round2(d.consumptionKwh),
-        secondary: round2(d.peakKw),
-      }));
-
+      // ENERGY_CONSUMPTION, ENERGY_COST, RENEWABLE_ENERGY, CARBON_EMISSIONS by the facility's local day
+      const hours = await loadHours();
+      const byDay = groupRows(hours, (row) => localParts(row.start, facilityMap.get(row.facilityId).timeZone).day);
+      columns = ['Date', ...Object.keys(energyColumns(totals([])))];
+      rows = [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([day, list]) => ({ Date: day, ...energyColumns(totals(list)) }));
+      const chartColumn = {
+        ENERGY_COST: 'Est Cost USD',
+        RENEWABLE_ENERGY: 'Solar kWh',
+        CARBON_EMISSIONS: 'Carbon kgCO2e',
+      }[report.reportType] ?? 'Consumption kWh';
+      chartData = rows.map((r) => ({ label: r.Date, value: orNull(r[chartColumn]), secondary: r['Peak Demand kW'] }));
+      const total = totals(hours);
       summary = {
-        measurementCount: measurements.length,
-        totalConsumptionKwh: round2(days.reduce((s, d) => s + d.consumptionKwh, 0)),
-        totalCostUsd: round2(days.reduce((s, d) => s + d.costUsd, 0)),
-        totalRenewableKwh: round2(days.reduce((s, d) => s + d.renewableKwh, 0)),
-        totalCarbonKg: round2(days.reduce((s, d) => s + d.carbonKg, 0)),
+        measurementCount: total.count,
+        totalConsumptionKwh: round2(total.kwh),
+        totalCostUsd: total.costUsd == null ? null : round2(total.costUsd),
+        totalRenewableKwh: round2(total.solarKwh),
+        totalCarbonKg: total.sourcesComplete ? round2(total.gridKwh * 0.41) : null,
       };
     }
 
@@ -273,9 +223,22 @@ export async function executeReportJob(reportId, { app } = {}) {
       title: updated.title,
       reportType: updated.reportType,
     });
+    if (recipientEmail) {
+      const delivery = await sendAlertEmail({
+        to: recipientEmail,
+        subject: `OptiPower report ready: ${updated.title}`,
+        text: [
+          `${updated.title} (${updated.facility?.name ?? 'All facilities'})`,
+          ...Object.entries(summary).map(([key, value]) => `${key}: ${value ?? 'N/A'}`),
+          `Open it at ${env.WEB_ORIGIN}/reports`,
+        ].join('\n'),
+        metadata: { reportId: updated.id },
+      });
+      if (delivery.status !== 'SENT') logger.warn({ reportId: updated.id, ...delivery }, 'Scheduled report email was not sent');
+    }
     return updated;
   } catch (err) {
-    logger.error({ err, reportId: report.id }, 'Report generation failed');
+    captureException(err, { reportId: report.id }, 'Report generation failed');
     await prisma.report.update({
       where: { id: report.id },
       data: {

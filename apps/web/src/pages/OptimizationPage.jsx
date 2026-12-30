@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { io } from 'socket.io-client';
 import {
   Area,
   Bar,
@@ -24,6 +23,8 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { money } from '../lib/format.js';
+import { useLatestLoad, useSocketEvents } from '../lib/live.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
@@ -61,7 +62,7 @@ const DEFAULT_CONFIG = {
   peakRate: '',
   peakStartHour: '16',
   peakEndHour: '21',
-  maxGridImportKw: '220',
+  maxGridImportKw: '',
   minBatterySocPct: '15',
   maxBatterySocPct: '95',
   allowGenerator: true,
@@ -89,41 +90,37 @@ export function OptimizationPage({ role, onNotify }) {
 
   useEffect(() => { if (sharedFacilityId && !new globalThis.URLSearchParams(window.location.search).has('facilityId')) setFacilityId(sharedFacilityId); }, [sharedFacilityId]);
 
+  const beginOptimization = useLatestLoad();
   const loadOptimization = useCallback(async () => {
+    const isCurrent = beginOptimization();
     setError('');
     try {
       const params = new globalThis.URLSearchParams({ facilityId }).toString();
       const res = await apiRequest(`/optimization?${params}`);
+      if (!isCurrent()) return;
       setData(res);
       setSelectedRunId((prev) => {
         if (prev && res.runs?.some((r) => r.id === prev)) return prev;
         return res.runs?.[0]?.id ?? '';
       });
     } catch (cause) {
-      setError(cause.message || 'Unable to load optimization runs.');
+      if (isCurrent()) setError(cause.message || 'Unable to load optimization runs.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [facilityId]);
+  }, [facilityId, beginOptimization]);
 
   useEffect(() => {
     setLoading(true);
     loadOptimization();
   }, [loadOptimization]);
 
-  useEffect(() => {
-    const socket = io({
-      withCredentials: true,
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1500,
-    });
-    socket.on('optimization:completed', (event) => {
-      onNotify?.(`Optimization completed: $${event.estimatedSavingsUsd}/day estimated savings.`);
+  useSocketEvents({
+    'optimization:completed': (event) => {
+      onNotify?.(event.estimatedSavingsUsd == null ? 'Optimization completed.' : `Optimization completed: $${event.estimatedSavingsUsd}/day estimated savings.`);
       loadOptimization();
-    });
-    return () => socket.disconnect();
-  }, [loadOptimization, onNotify]);
+    },
+  });
 
   useEffect(() => {
     const hasPending = data?.runs?.some((r) => r.status === 'QUEUED' || r.status === 'RUNNING');
@@ -162,7 +159,7 @@ export function OptimizationPage({ role, onNotify }) {
           peakRate: config.peakRate === '' ? undefined : Number(config.peakRate),
           peakStartHour: Number(config.peakStartHour),
           peakEndHour: Number(config.peakEndHour),
-          maxGridImportKw: Number(config.maxGridImportKw),
+          maxGridImportKw: config.maxGridImportKw === '' ? undefined : Number(config.maxGridImportKw),
           minBatterySocPct: Number(config.minBatterySocPct),
           maxBatterySocPct: Number(config.maxBatterySocPct),
           allowGenerator: config.allowGenerator,
@@ -426,8 +423,8 @@ export function OptimizationPage({ role, onNotify }) {
               </div>
               {compareRun ? (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
-                  <div><small style={{ color: 'var(--muted)' }}>Scenario A ({activeRun.objective})</small><p style={{ margin: '4px 0', fontWeight: 700 }}>${activeRun.optimizedCostUsd} · Save ${activeRun.estimatedSavingsUsd}</p></div>
-                  <div><small style={{ color: 'var(--muted)' }}>Scenario B ({compareRun.objective})</small><p style={{ margin: '4px 0', fontWeight: 700 }}>${compareRun.optimizedCostUsd} · Save ${compareRun.estimatedSavingsUsd}</p></div>
+                  <div><small style={{ color: 'var(--muted)' }}>Scenario A ({activeRun.objective})</small><p style={{ margin: '4px 0', fontWeight: 700 }}>{money(activeRun.optimizedCostUsd)} · Save {money(activeRun.estimatedSavingsUsd)}</p></div>
+                  <div><small style={{ color: 'var(--muted)' }}>Scenario B ({compareRun.objective})</small><p style={{ margin: '4px 0', fontWeight: 700 }}>{money(compareRun.optimizedCostUsd)} · Save {money(compareRun.estimatedSavingsUsd)}</p></div>
                   <div><small style={{ color: 'var(--muted)' }}>Peak Demand (A vs B)</small><p style={{ margin: '4px 0', fontWeight: 700 }}>{activeRun.optimizedPeakKw} kW vs {compareRun.optimizedPeakKw} kW</p></div>
                   <div><small style={{ color: 'var(--muted)' }}>Renewables (A vs B)</small><p style={{ margin: '4px 0', fontWeight: 700 }}>{activeRun.renewableUtilizationPct}% vs {compareRun.renewableUtilizationPct}%</p></div>
                 </div>
@@ -515,7 +512,7 @@ export function OptimizationPage({ role, onNotify }) {
         </>
       )}
 
-      <Modal
+      <Modal error={error}
         open={configOpen}
         title="Configure Optimization Scenario"
         description="Only settings for the selected facility’s assets are shown. These values change the estimate, not the equipment."
@@ -545,7 +542,7 @@ export function OptimizationPage({ role, onNotify }) {
             <TextInput label="Peak end hour (0-23)" type="number" min="0" max="23" value={config.peakEndHour} onChange={(e) => setConfig({ ...config, peakEndHour: e.target.value })} />
           </div>}
           {hasGridAsset && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-            <TextInput label="Max grid import (kW)" type="number" min="10" value={config.maxGridImportKw} onChange={(e) => setConfig({ ...config, maxGridImportKw: e.target.value })} />
+            <TextInput label="Max grid import (kW, optional)" type="number" min="10" value={config.maxGridImportKw} onChange={(e) => setConfig({ ...config, maxGridImportKw: e.target.value })} />
           </div>}
           {hasBatteryAsset && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
             <TextInput label="Min battery SoC (%)" type="number" min="5" max="80" value={config.minBatterySocPct} onChange={(e) => setConfig({ ...config, minBatterySocPct: e.target.value })} />
@@ -571,7 +568,7 @@ export function OptimizationPage({ role, onNotify }) {
         </form>
       </Modal>
 
-      <Modal
+      <Modal error={error}
         open={Boolean(reviewTarget)}
         title={reviewTarget?.status === 'AWAITING_REVIEW'
           ? 'Submit completed work'

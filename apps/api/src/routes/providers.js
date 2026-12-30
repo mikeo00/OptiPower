@@ -1,9 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { createAlert } from '../services/alertService.js';
+import { energyBuckets, latestReadings } from '../services/energyRollup.js';
+import { activeAssets, GENERATOR_TYPES, totalCapacityKw } from '../services/facilityEstimateService.js';
+import { facilityReservationKw } from '../services/providerAllocation.js';
+import { hourlyRate } from '../services/tariffs.js';
 
 export const providersRouter = Router();
 
@@ -13,7 +18,7 @@ const reviewConnectionSchema = z.object({
 
 const createInvoiceSchema = z.object({
   facilityId: z.string().min(1),
-  billingMonth: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM billing month format'),
+  billingMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM billing month format'),
   kwhUsed: z.coerce.number().positive().max(100_000_000),
   amountUsd: z.coerce.number().positive().max(100_000_000).optional(),
   note: z.string().trim().max(300).optional().default(''),
@@ -46,6 +51,7 @@ const serviceAreasSchema = z.object({
 
 const supplyAssetsSchema = z.object({
   assets: z.array(z.object({
+    id: z.string().min(1).max(64).default(() => randomUUID()),
     name: z.string().trim().min(1).max(100),
     assetType: z.enum(['GRID_CONNECTION', 'SOLAR_PANELS', 'DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR', 'BATTERY_STORAGE']),
     status: z.enum(['ONLINE', 'OFFLINE', 'WARNING', 'FAULT', 'STANDBY']).default('ONLINE'),
@@ -85,26 +91,12 @@ function normalizeSupplyAssets(assets) {
   }));
 }
 
+// Provider connections have no daytime-only service window, so only
+// dispatchable generators and explicit grid capacity are firm overnight.
+// Solar and storage still contribute to estimates, but cannot guarantee
+// a connection's full plan limit across the day and night.
 function declaredFirmProviderCapacityKw(assets) {
-  return (Array.isArray(assets) ? assets : []).reduce((sum, asset) => {
-    // Provider connections have no daytime-only service window, so only
-    // dispatchable generators and explicit grid capacity are firm overnight.
-    // Solar and storage still contribute to estimates, but cannot guarantee
-    // a connection's full plan limit across the day and night.
-    if (!['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR', 'GRID_CONNECTION'].includes(asset.assetType)) return sum;
-    if (['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status)) return sum;
-    if (['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) && asset.fuelLevelLitres != null && Number(asset.fuelLevelLitres) <= 0) return sum;
-    return sum + Math.max(0, Number(asset.capacityKw || 0));
-  }, 0);
-}
-
-function estimatedFacilityReservationKw(facility) {
-  const planCapacity = Number(facility.providerTariffPlan?.maxGridCapacityKw || 0);
-  const estimatedDemand = Number(facility.estimatedBaseLoadKw || 0);
-  // Reserve the whole contracted service limit. Reserving only the current
-  // estimate can let later approvals push simultaneous contracted demand past
-  // the provider's declared supply capacity.
-  return planCapacity > 0 ? planCapacity : estimatedDemand;
+  return totalCapacityKw(activeAssets(Array.isArray(assets) ? assets : [], 'GRID_CONNECTION', ...GENERATOR_TYPES));
 }
 
 providersRouter.use(requireAuth, requireOrganization);
@@ -138,11 +130,17 @@ providersRouter.patch(
   asyncHandler(async (req, res) => {
     const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { id: true, kind: true, supplyAssets: true } });
     if (!org || org.kind !== 'PROVIDER') throw httpError(403, 'NOT_A_PROVIDER', 'Only provider organizations can set supply assets');
-    const parsed = supplyAssetsSchema.safeParse(req.body);
+    const previousAssets = Array.isArray(org.supplyAssets) ? org.supplyAssets : [];
+    // The sampler moves charge and fuel every 10 minutes, so a level the form did not change keeps its stored value.
+    const assets = !Array.isArray(req.body?.assets) ? undefined : req.body.assets.map((asset) => {
+      const stored = previousAssets.find((previous) => previous.assetType === asset?.assetType &&
+        (previous.id ? previous.id === asset.id : previous.name === asset.name));
+      return stored ? { ...asset, batteryChargePct: asset.batteryChargePct ?? stored.batteryChargePct, fuelLevelLitres: asset.fuelLevelLitres ?? stored.fuelLevelLitres } : asset;
+    });
+    const parsed = supplyAssetsSchema.safeParse({ assets });
     if (!parsed.success) throw httpError(400, 'INVALID_SUPPLY_ASSETS', parsed.error.issues[0]?.message || 'Provide valid supply asset details');
     const supplyAssets = normalizeSupplyAssets(parsed.data.assets);
     const updated = await prisma.organization.update({ where: { id: org.id }, data: { supplyAssets }, select: { id: true, supplyAssets: true } });
-    const previousAssets = Array.isArray(org.supplyAssets) ? org.supplyAssets : [];
     for (const asset of supplyAssets) {
       if (asset.status === 'FAULT' && !previousAssets.some((previous) => previous.name === asset.name && previous.status === 'FAULT')) {
         await createAlert({
@@ -189,7 +187,7 @@ providersRouter.get(
     }
 
     const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000);
-    const [tariffPlans, connectedFacilities, invoices] = await Promise.all([
+    const [tariffPlans, connectedFacilities, invoices, invoiceTotals] = await Promise.all([
       prisma.providerTariffPlan.findMany({
         where: { organizationId: org.id },
         include: { _count: { select: { facilities: true } } },
@@ -199,8 +197,7 @@ providersRouter.get(
         where: { providerId: org.id },
         include: {
           organization: { select: { id: true, name: true, category: true } },
-          providerTariffPlan: { select: { id: true, name: true, peakRate: true, shoulderRate: true, offPeakRate: true, maxGridCapacityKw: true } },
-          measurements: { where: { recordedAt: { gte: thirtyDaysAgo }, dataSource: { not: 'SIMULATED' } }, orderBy: { recordedAt: 'desc' }, take: 5000 },
+          providerTariffPlan: true,
         },
         orderBy: { name: 'asc' },
       }),
@@ -213,17 +210,27 @@ providersRouter.get(
         orderBy: { createdAt: 'desc' },
         take: 40,
       }),
+      prisma.providerInvoice.groupBy({ by: ['status'], where: { providerId: org.id }, _sum: { amountUsd: true } }),
     ]);
+    // A facility that is not approved is not a customer yet, so its readings stay private.
+    const approvedIds = connectedFacilities.filter((f) => f.providerConnectionStatus === 'APPROVED').map((f) => f.id);
+    const [hours, readings] = await Promise.all([
+      energyBuckets({ facilityIds: approvedIds, since: thirtyDaysAgo }),
+      latestReadings(approvedIds, { since: thirtyDaysAgo }),
+    ]);
+    const latestByFacility = new Map(readings.map((reading) => [reading.facilityId, reading]));
 
     const mapFacilityRow = (f) => {
-      const measurements = [...f.measurements].reverse();
-      const latest = measurements.at(-1);
+      const latest = latestByFacility.get(f.id);
       const currentLoadKw = latest ? Number(latest.powerDemandKw ?? 0) : null;
-      const rate = f.providerTariffPlan?.shoulderRate ?? 0.15;
-      const estimatedMonthlyKwh = measurements.length
-        ? Math.round(measurements.reduce((sum, measurement) => sum + Number(measurement.consumptionKwh || 0), 0))
+      // Only energy this provider supplied is billable. A meter that does not
+      // report provider energy is billed on the energy it bought.
+      const supplied = hours.filter((row) => row.facilityId === f.id)
+        .map((row) => ({ kwh: row.providerUnknownCount ? row.purchasedKwh : row.providerKwh, start: row.start }));
+      const estimatedMonthlyKwh = supplied.length ? Math.round(supplied.reduce((sum, row) => sum + row.kwh, 0)) : null;
+      const estimatedMonthlyBillUsd = supplied.length
+        ? Math.round(supplied.reduce((sum, row) => sum + row.kwh * (hourlyRate(f, row.start) ?? 0), 0) * 100) / 100
         : null;
-      const estimatedMonthlyBillUsd = estimatedMonthlyKwh == null ? null : Math.round(estimatedMonthlyKwh * rate * 100) / 100;
       return {
         id: f.id,
         name: f.name,
@@ -257,14 +264,15 @@ providersRouter.get(
     const measuredLoads = customers.map((c) => c.currentLoadKw).filter((value) => value != null);
     const totalGridLoadKw = measuredLoads.length ? Math.round(measuredLoads.reduce((sum, value) => sum + value, 0) * 100) / 100 : null;
     const firmProviderCapacityKw = declaredFirmProviderCapacityKw(org.supplyAssets);
-    const committedCapacityKw = customers.reduce((sum, facility) => sum + estimatedFacilityReservationKw({
+    const committedCapacityKw = customers.reduce((sum, facility) => sum + facilityReservationKw({
       estimatedBaseLoadKw: facility.estimatedBaseLoadKw,
       providerTariffPlan: { maxGridCapacityKw: facility.planCapacityKw },
     }), 0);
     const availableCapacityKw = Math.max(0, firmProviderCapacityKw - committedCapacityKw);
     const totalContractedCapacityKw = committedCapacityKw;
-    const totalBilledUsd = Math.round(invoices.reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
-    const totalPaidUsd = Math.round(invoices.filter((i) => i.status === 'PAID').reduce((s, inv) => s + inv.amountUsd, 0) * 100) / 100;
+    const invoiced = (status) => Number(invoiceTotals.find((item) => item.status === status)?._sum.amountUsd ?? 0);
+    const totalPaidUsd = Math.round(invoiced('PAID') * 100) / 100;
+    const totalBilledUsd = Math.round((invoiced('PAID') + invoiced('PENDING')) * 100) / 100;
 
     res.json({
       success: true,
@@ -341,9 +349,9 @@ providersRouter.patch(
           where: { providerId: org.id, providerConnectionStatus: 'APPROVED', id: { not: facility.id } },
           include: { providerTariffPlan: true },
         });
-        const committedKw = approvedFacilities.reduce((sum, connected) => sum + estimatedFacilityReservationKw(connected), 0);
+        const committedKw = approvedFacilities.reduce((sum, connected) => sum + facilityReservationKw(connected), 0);
         const availableKw = Math.max(0, sourceCapacityKw - committedKw);
-        const reservationKw = estimatedFacilityReservationKw(facility);
+        const reservationKw = facilityReservationKw(facility);
         if (reservationKw > availableKw + 0.01) {
           throw httpError(409, 'PROVIDER_CAPACITY_EXCEEDED', `Cannot accept this facility yet: its plan would reserve ${reservationKw.toFixed(1)} kW, but only ${availableKw.toFixed(1)} kW of firm 24/7 provider capacity remains. Add or upgrade generators or grid capacity, or free capacity from existing contracts.`);
         }
@@ -432,8 +440,12 @@ providersRouter.delete(
   asyncHandler(async (req, res) => {
     const existing = await prisma.providerTariffPlan.findFirst({
       where: { id: req.params.planId, organizationId: req.tenant.organizationId },
+      include: { _count: { select: { facilities: true } } },
     });
     if (!existing) throw httpError(404, 'TARIFF_PLAN_NOT_FOUND', 'Tariff plan not found');
+    if (existing._count.facilities) {
+      throw httpError(409, 'TARIFF_PLAN_IN_USE', `Facilities using this plan: ${existing._count.facilities}. Move them to another plan first; deleting it would remove their capacity limit.`);
+    }
     await prisma.providerTariffPlan.delete({ where: { id: existing.id } });
     res.json({ success: true, data: { deletedId: existing.id } });
   })
@@ -470,20 +482,15 @@ providersRouter.post(
       throw httpError(404, 'CONNECTED_FACILITY_NOT_FOUND', 'Facility is not an approved customer of this provider');
     }
 
-    const existingPaid = await prisma.providerInvoice.findFirst({
-      where: {
-        providerId: org.id,
-        facilityId: facility.id,
-        billingMonth: parsed.data.billingMonth,
-        status: 'PAID',
-      },
-      select: { id: true },
+    const existing = await prisma.providerInvoice.findFirst({
+      where: { providerId: org.id, facilityId: facility.id, billingMonth: parsed.data.billingMonth },
+      select: { status: true },
     });
-    if (existingPaid) {
+    if (existing) {
       throw httpError(
         409,
-        'INVOICE_ALREADY_PAID',
-        `The monthly check for ${facility.name} (${parsed.data.billingMonth}) has already been paid`
+        existing.status === 'PAID' ? 'INVOICE_ALREADY_PAID' : 'INVOICE_ALREADY_ISSUED',
+        `The monthly check for ${facility.name} (${parsed.data.billingMonth}) has already been ${existing.status === 'PAID' ? 'paid' : 'issued'}`
       );
     }
 
@@ -554,13 +561,14 @@ providersRouter.patch(
     if (!existing) throw httpError(404, 'INVOICE_NOT_FOUND', 'Monthly check not found');
     if (existing.status === 'PAID') throw httpError(409, 'ALREADY_PAID', 'This monthly check is already paid');
 
-    const invoice = await prisma.providerInvoice.update({
+    // The PENDING condition lets only one of two simultaneous payments through.
+    const paid = await prisma.providerInvoice.updateMany({
+      where: { id: existing.id, status: 'PENDING' },
+      data: { status: 'PAID', paidById: req.auth.userId, paidAt: new Date() },
+    });
+    if (!paid.count) throw httpError(409, 'ALREADY_PAID', 'This monthly check is already paid');
+    const invoice = await prisma.providerInvoice.findUnique({
       where: { id: existing.id },
-      data: {
-        status: 'PAID',
-        paidById: req.auth.userId,
-        paidAt: new Date(),
-      },
       include: {
         provider: { select: { id: true, name: true } },
         facility: { select: { id: true, name: true } },

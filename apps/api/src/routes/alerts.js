@@ -199,6 +199,7 @@ alertsRouter.patch(
       where: { id: req.params.alertId, organizationId: req.tenant.organizationId },
     });
     if (!existing) throw httpError(404, 'ALERT_NOT_FOUND', 'Alert not found');
+    if (existing.status === 'RESOLVED') throw httpError(409, 'ALERT_RESOLVED', 'This alert is already resolved');
 
     const alert = await prisma.alert.update({
       where: { id: existing.id },

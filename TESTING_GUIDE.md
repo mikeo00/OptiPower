@@ -6,7 +6,7 @@ This guide explains **what your website does**, **how every number is calculated
 
 ## 1. Is the Website Working Properly?
 
-**Yes.** All automated lint checks, production builds, 2 frontend tests, and 22 backend unit + integration tests against PostgreSQL pass.
+Run `npm run lint`, `npm run build`, and `npm test` to check. The API tests need a migrated PostgreSQL database in `DATABASE_URL`. What was last verified, and what is still open, is in [docs/audit-2026-12.md](docs/audit-2026-12.md).
 
 One important operational detail to know when testing locally:
 - If you run `npm run dev`, the **API** (`localhost:4000`) and **Web** (`localhost:5173`) start, **but the background worker does not**.
@@ -14,6 +14,7 @@ One important operational detail to know when testing locally:
   ```bash
   npm run worker -w @optipower/api
   ```
+  *(You do not need the worker if `RABBITMQ_URL` is empty: the API then does this work itself.)*
   *(Or use `docker compose up -d --build` to run `web`, `api`, `worker`, `db`, and `rabbitmq` together.)*
 
 ---
@@ -55,9 +56,10 @@ Calculated on the fly from your facility's configuration + live weather from Ope
 - **Power Dispatch Order**:
   1. **Solar** (private + approved provider) serves demand first.
   2. **Excess Solar** (when Solar > Demand) **charges the Battery** at 90% efficiency (`energyKwh += chargeKw * hours * 0.9`).
-  3. **Private Battery** discharges if demand remains.
+  3. **Private Battery** discharges if demand remains (also at 90% efficiency).
   4. **Approved Provider Battery** discharges if demand remains.
   5. **Private Generator** (if online and fuel > 0).
+     All provider supply together, solar and battery included, stays within the plan limit. Facilities that share a provider each get a share of its equipment in proportion to the capacity they reserve.
   6. **Approved Provider Generator & Provider Grid** (up to the tariff plan's `maxGridCapacityKw` and facility connection limit).
   7. **Private `GRID_CONNECTION`** (only if you explicitly added a `GRID_CONNECTION` asset).
   8. **Unserved (`kW`)**: Anything left uncovered. If `unservedKw > 0.5 kW`, the system shows `MODELED PARTIAL SUPPLY` / `POWER UNAVAILABLE` and creates a `CRITICAL` **Facility power outage** alert.
@@ -102,23 +104,23 @@ Calculated on the fly from your facility's configuration + live weather from Ope
 2. Go to **Provider grid**:
    - **Cities you serve**: Search `Beirut`, add it, and click **Save coverage**.
    - **Provider supply assets**: Add a `GRID_CONNECTION` (e.g., `1000 A`, 3-phase, `400 V` ≈ `623.5 kW` firm capacity) and/or a `DIESEL_GENERATOR`, then click **Save supply assets**.
-   - Note the **Declared supply capacity** summary card matches your firm generator + grid kW (solar/battery are excluded from 24/7 firm capacity).
+   - Note the **Declared firm 24/7 capacity** summary card matches your firm generator + grid kW (solar/battery are excluded from 24/7 firm capacity).
 3. Switch to your **Consumer** account → **Facilities → Edit** your Beirut facility:
    - Select `Beirut Microgrid Co` and its tariff plan (`500 kW` limit), then save. Notice status is **PENDING**.
    - Open **Monitoring**: while `PENDING`, the provider's assets do **not** supply your facility.
 4. Switch back to the **Provider** account → **Provider grid**:
    - Under **Pending Connection Requests**, click **Accept**.
-   - Notice **Committed to approved facilities** increases by `500 kW` and **Available for new requests** decreases accordingly.
+   - Notice **Committed plan capacity** increases by `500 kW` and **Available for new requests** decreases accordingly.
    - Try issuing a **Monthly Check / Invoice** (e.g., `1000 kWh` × `$0.15` shoulder rate = **`$150`**).
 5. Switch back to the **Consumer** account:
-   - Open **Facilities**: pay the pending monthly check (`$150`) and verify it marks as `PAID` and sends a confirmation alert to the provider.
+   - Open **Facilities**: click **Mark as paid** on the pending monthly check (`$150`; no money is moved) and verify it shows `PAID` and sends a confirmation alert to the provider.
    - Open **Optimization**: verify it tells you the **provider** controls shared supply and must run optimization for the connected facility.
 
 ### Test 4: Forecasting & Optimization
 1. Ensure your facility has **at least 12 non-simulated (`MODELLED` or `SENSOR`) readings** (run `npm run worker -w @optipower/api` or submit readings via API/monitoring).
 2. Go to **Forecasting**:
    - Select `Every 10 minutes (next hour)` or `Hourly (24h)` and click **Run forecast job**.
-   - Verify the chart shows historical actuals + predicted kWh + upper/lower confidence bounds, and **Predicted Cost** = `totalKwh × tariffRate`.
+   - Verify the chart shows historical actuals + predicted kWh + upper/lower confidence bounds, and **Predicted Cost** covers purchased energy only, priced per hour when an approved provider plan applies.
 3. Go to **Optimization** (for a private-only facility, or from the Provider account for an approved facility):
    - Configure TOU rates (e.g., Off-peak `0.10`, Shoulder `0.18`, Peak `0.35`) and click **Run optimization**.
    - Verify the 24h schedule charges battery during off-peak / excess solar hours and discharges during peak hours, and test the **Technician → Submit work → Manager → Approve** workflow on a recommendation.

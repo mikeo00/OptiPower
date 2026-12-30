@@ -1,391 +1,65 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
-import logo from '../assets/logo.png';
+import { useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
+import { LogoMark } from '../components/LogoMark.jsx';
 import { Icon } from '../components/Icon.jsx';
-import { Badge, Button, Card, IconButton, Select, TextInput } from '../components/ui/index.jsx';
+import { Badge, Button, Card, Select, TextInput } from '../components/ui/index.jsx';
 
-const FEATURES = [
-  {
-    icon: 'monitoring',
-    title: 'Meter Reading & Anomaly Review',
-    description: 'Record readings, review trends, and flag demand or voltage anomalies. Device readings are not authenticated in this deployment.',
-  },
-  {
-    icon: 'assets',
-    title: 'Interactive Energy Diagrams',
-    description: 'Maintain an asset inventory and map existing facility assets and their connections. Readings appear only when submitted for an asset.',
-  },
-  {
-    icon: 'forecasting',
-    title: 'Historical Load Forecasting',
-    description: 'Baseline and smoothing forecasts use recorded history. Forecasting is unavailable until the selected facility has enough readings.',
-  },
-  {
-    icon: 'optimization',
-    title: 'Dispatch Scenario Analysis',
-    description: 'Compare a rule-based dispatch estimate with a measured baseline. Scenarios are advisory estimates and never control equipment.',
-  },
-  {
-    icon: 'notifications',
-    title: 'Multi-Channel Alerting',
-    description: 'Review and acknowledge recorded operational alerts. Email delivery requires an external provider configuration.',
-  },
-  {
-    icon: 'reports',
-    title: 'CSV/PDF Reports & Support',
-    description: 'Generate reports from recorded readings, schedule recurring runs, and collaborate in organization-scoped support.',
-  },
+const CONTACT_EMAIL = 'hello@optipower.local';
+
+const NAV_LINKS = [
+  { to: '/home#product', label: 'Product' },
+  { to: '/home#solutions', label: 'Solutions' },
+  { to: '/home#features', label: 'Features' },
+  { to: '/about', label: 'About' },
 ];
 
-const SPECIALTIES = [
-  {
-    key: 'provider',
-    label: 'Provider supply',
-    headline: 'A facility connected to an electricity provider',
-    summary: 'The provider owns and manages the shared supply assets. The facility can review its service and usage without managing the provider’s equipment.',
-    bullets: [
-      'The provider manages shared generators, solar, batteries, and grid access',
-      'The facility sees provider service and facility usage',
-      'Provider staff review supply planning and recommendations',
-    ],
-    panelTitle: 'Who manages the equipment?',
-    panelCopy: 'Provider staff maintain and monitor shared supply assets. Facility staff can focus on their own building and usage.',
-  },
-  {
-    key: 'generator',
-    label: 'Generator',
-    headline: 'A facility with its own generator',
-    summary: 'Add the generator to the facility inventory so the model can use its capacity and status when showing how the building is supplied.',
-    bullets: [
-      'The generator can cover demand when it is available',
-      'A grid appears only when a grid connection is configured',
-      'Demand without an available source is shown as unserved',
-    ],
-    panelTitle: 'What does the model do?',
-    panelCopy: 'It compares building demand with the sources listed for that facility. It does not start or control the real generator.',
-  },
-  {
-    key: 'solar',
-    label: 'Solar + battery',
-    headline: 'A facility with solar and battery storage',
-    summary: 'Solar output follows daylight and weather conditions. A configured battery can store extra solar power and support the building later.',
-    bullets: [
-      'Solar output changes between day and night',
-      'Battery charge rises and falls with modeled use',
-      'Configured generator or grid sources can cover remaining demand',
-    ],
-    panelTitle: 'What changes over time?',
-    panelCopy: 'The model follows the time of day and weather, then uses the installed sources and battery state to estimate the power balance.',
-  },
+const FOOTER_LINKS = [
+  { title: 'Product', links: [['/home#product', 'Platform'], ['/home#features', 'Features'], ['/home#how-it-works', 'How It Works'], ['/home#analytics', 'Analytics']] },
+  { title: 'Solutions', links: ['Factories', 'Hotels', 'Hospitals', 'Commercial buildings'].map((label) => ['/home#solutions', label]) },
+  { title: 'Company', links: [['/about', 'About'], ['/contact', 'Contact'], ['/privacy', 'Privacy']] },
 ];
 
-function PublicLayout({ children }) {
+export function PublicLayout({ children }) {
   const { session } = useAuth();
+  const { pathname } = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const closeMenu = () => setMobileOpen(false);
+  const links = NAV_LINKS.map(({ to, label }) => <Link key={label} to={to} className="pub-nav-link" aria-current={pathname === to ? 'page' : undefined} onClick={closeMenu}>{label}</Link>);
+  const actions = session
+    ? <Link to="/" className="button button-primary">Open Workspace</Link>
+    : <><Link to="/login" className="button button-plain">Sign In</Link><Link to="/register" className="button button-primary">Get Started</Link></>;
 
   return (
     <div className="pub-shell">
-      <header className="pub-nav-wrap">
+      <header className="pub-nav-wrap on-navy">
         <div className="pub-nav">
-          <Link className="brand" to="/home" onClick={() => setMobileOpen(false)}>
-            <img className="brand-image" src={logo} alt="" />
-            <span>OptiPower</span>
-          </Link>
-
-          <nav className="pub-nav-links" aria-label="Primary navigation">
-            <NavLink to="/home" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>Home</NavLink>
-            <a href="/home#features" className="pub-nav-link">Features</a>
-            <a href="/home#power-setups" className="pub-nav-link">Power setups</a>
-            <NavLink to="/about" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>About</NavLink>
-            <NavLink to="/privacy" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>Privacy</NavLink>
-            <NavLink to="/contact" className={({ isActive }) => `pub-nav-link ${isActive ? 'pub-nav-link-active' : ''}`}>Contact</NavLink>
-          </nav>
-
-          <div className="pub-nav-actions">
-            {session ? (
-              <Link to="/" className="button button-primary">Open Workspace <Icon name="arrow" size={15} /></Link>
-            ) : (
-              <>
-                <Link to="/login" className="button button-plain">Sign in</Link>
-                <Link to="/register" className="button button-primary">Get started <Icon name="arrow" size={15} /></Link>
-              </>
-            )}
-          </div>
-
-          <IconButton
-            label={mobileOpen ? 'Close menu' : 'Open menu'}
-            className="pub-mobile-toggle"
-            onClick={() => setMobileOpen((v) => !v)}
-          >
-            <Icon name={mobileOpen ? 'close' : 'menu'} size={20} />
-          </IconButton>
+          <Link className="pub-logo" to="/home" onClick={closeMenu}><LogoMark /> OptiPower</Link>
+          <nav className="pub-nav-links" aria-label="Primary navigation">{links}</nav>
+          <div className="pub-nav-actions">{actions}</div>
+          <button type="button" className="pub-mobile-toggle" aria-label={mobileOpen ? 'Close menu' : 'Open menu'} aria-expanded={mobileOpen} onClick={() => setMobileOpen((open) => !open)}>
+            <Icon name={mobileOpen ? 'close' : 'menu'} size={22} />
+          </button>
         </div>
-
-        {mobileOpen && (
-          <div className="pub-mobile-menu">
-            <Link className="pub-nav-link" to="/home" onClick={() => setMobileOpen(false)}>Home</Link>
-            <a className="pub-nav-link" href="/home#features" onClick={() => setMobileOpen(false)}>Features</a>
-            <a className="pub-nav-link" href="/home#power-setups" onClick={() => setMobileOpen(false)}>Power setups</a>
-            <Link className="pub-nav-link" to="/about" onClick={() => setMobileOpen(false)}>About</Link>
-            <Link className="pub-nav-link" to="/privacy" onClick={() => setMobileOpen(false)}>Privacy Policy</Link>
-            <Link className="pub-nav-link" to="/contact" onClick={() => setMobileOpen(false)}>Contact</Link>
-            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-              {session ? (
-                <Link to="/" className="button button-primary" style={{ flex: 1 }} onClick={() => setMobileOpen(false)}>Open Workspace</Link>
-              ) : (
-                <>
-                  <Link to="/login" className="button button-secondary" style={{ flex: 1 }} onClick={() => setMobileOpen(false)}>Sign in</Link>
-                  <Link to="/register" className="button button-primary" style={{ flex: 1 }} onClick={() => setMobileOpen(false)}>Get started</Link>
-                </>
-              )}
-            </div>
-          </div>
-        )}
+        {mobileOpen && <nav className="pub-mobile-menu" aria-label="Primary navigation">{links}<div>{actions}</div></nav>}
       </header>
 
       <main className="pub-main">{children}</main>
 
-      <footer className="pub-footer">
+      <footer className="pub-footer on-navy">
         <div className="pub-container">
-          <div className="pub-footer-grid">
-            <div>
-              <Link className="brand" to="/home" style={{ color: '#fff', padding: 0, marginBottom: 10 }}>
-                <img className="brand-image" src={logo} alt="" />
-                <span>OptiPower</span>
-              </Link>
-              <p style={{ fontSize: 12, lineHeight: 1.65, maxWidth: 290, margin: 0 }}>
-                Multi-tenant energy monitoring, forecasting, and advisory optimization built for factories, hospitals, hotels, and commercial portfolios.
-              </p>
-            </div>
-            <div>
-              <h4>Platform</h4>
-              <ul>
-                <li><a href="/home#features">Features</a></li>
-                <li><a href="/home#power-setups">Power setups</a></li>
-                <li><Link to="/register">Create Workspace</Link></li>
-                <li><a href="/api/v1/docs" target="_blank" rel="noreferrer">API Docs (Swagger)</a></li>
-              </ul>
-            </div>
-            <div>
-              <h4>Company</h4>
-              <ul>
-                <li><Link to="/about">About OptiPower</Link></li>
-                <li><Link to="/contact">Contact & Demo</Link></li>
-                <li><Link to="/login">Sign In</Link></li>
-              </ul>
-            </div>
-            <div>
-              <h4>Legal & Trust</h4>
-              <ul>
-                <li><Link to="/privacy">Privacy Policy</Link></li>
-                <li><Link to="/privacy#security">Security & Isolation</Link></li>
-                <li><Link to="/privacy#cookies">Cookies & Sessions</Link></li>
-              </ul>
-            </div>
+          <div className="pub-footer-brand">
+            <Link className="pub-logo" to="/home"><LogoMark /> OptiPower</Link>
+            <p>Energy management for factories, hotels, hospitals and commercial buildings.</p>
+            <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
           </div>
-          <div className="pub-footer-bottom">
-            <span>© {new Date().getFullYear()} OptiPower Energy Systems. All rights reserved.</span>
-            <span>Multi-Tenant · RBAC Enforced · Advisory-First Control</span>
-          </div>
+          {FOOTER_LINKS.map(({ title, links: items }) => (
+            <nav key={title} aria-label={title}><h2>{title}</h2><ul>{items.map(([to, label]) => <li key={label}><Link to={to}>{label}</Link></li>)}</ul></nav>
+          ))}
+          <p className="pub-copyright">© {new Date().getFullYear()} OptiPower. All rights reserved.</p>
         </div>
       </footer>
     </div>
-  );
-}
-
-export function PublicHomePage() {
-  const { session } = useAuth();
-  const homeRef = useRef(null);
-  const [activeSpecialty, setActiveSpecialty] = useState('factories');
-  const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    const id = globalThis.setInterval(() => setTick((t) => (t + 1) % 100), 2200);
-    return () => globalThis.clearInterval(id);
-  }, []);
-
-  useEffect(() => {
-    const root = homeRef.current;
-    if (!root || !('IntersectionObserver' in globalThis)) return undefined;
-    const sections = [...root.querySelectorAll('[data-home-reveal]')];
-    root.classList.add('pub-motion-ready');
-    const observer = new globalThis.IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add('pub-is-visible');
-          observer.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.12, rootMargin: '0px 0px -35px 0px' });
-    sections.forEach((section) => observer.observe(section));
-    return () => observer.disconnect();
-  }, []);
-
-  const solarKw = 68 + (tick % 7) * 2;
-  const batterySoc = 74 + (tick % 5);
-  const gridKw = 112 - (tick % 4) * 3;
-  const savingsUsd = (142.5 + (tick % 6) * 1.4).toFixed(2);
-  const specialty = SPECIALTIES.find((s) => s.key === activeSpecialty) ?? SPECIALTIES[0];
-
-  return (
-    <PublicLayout>
-      <div className="pub-home" ref={homeRef}>
-      <section className="pub-hero pub-reveal" data-home-reveal>
-        <div className="pub-hero-grid-bg" aria-hidden="true" />
-        <div className="pub-orb pub-orb-1" aria-hidden="true" />
-        <div className="pub-orb pub-orb-2" aria-hidden="true" />
-        <div className="pub-container pub-hero-inner">
-          <div>
-            <Badge tone="green" dot>INTELLIGENT ENERGY MANAGEMENT</Badge>
-            <h1 className="pub-hero-title">
-              Monitor, forecast, and <span>optimize every kilowatt.</span>
-            </h1>
-            <p className="pub-hero-sub">
-              OptiPower organizes facility inventory and submitted meter readings, with historical forecasts and advisory dispatch scenarios when the required data is available.
-            </p>
-            <div className="pub-hero-cta">
-              <Link to={session ? '/' : '/register'} className="button button-primary pub-btn-lg">
-                {session ? 'Go to Dashboard' : 'Start Free Workspace'} <Icon name="arrow" size={16} />
-              </Link>
-              <a href="#features" className="button button-secondary pub-btn-lg">
-                Explore Features
-              </a>
-            </div>
-          </div>
-
-          <div className="pub-stage" aria-label="Live energy flow preview">
-            <div className="pub-stage-header">
-              <div>
-                <Badge tone="green" dot>LIVE TELEMETRY PREVIEW</Badge>
-                <strong style={{ display: 'block', marginTop: 4, fontSize: 14 }}>Northstar Plant · Main Microgrid</strong>
-              </div>
-              <Badge tone="muted">SIMULATED</Badge>
-            </div>
-            <div className="pub-stage-nodes">
-              <div className="pub-node-card">
-                <span style={{ fontSize: 11, color: 'var(--muted)' }}>Solar Array</span>
-                <strong>PV Generation</strong>
-                <span className="pub-node-metric">{solarKw} kW</span>
-                <div className="pub-flow-bar"><i /></div>
-              </div>
-              <div className="pub-node-card">
-                <span style={{ fontSize: 11, color: 'var(--muted)' }}>Battery Storage</span>
-                <strong>BESS Reserve</strong>
-                <span className="pub-node-metric">{batterySoc}% SoC</span>
-                <div className="pub-flow-bar"><i style={{ animationDelay: '0.6s' }} /></div>
-              </div>
-              <div className="pub-node-card">
-                <span style={{ fontSize: 11, color: 'var(--muted)' }}>Utility Grid</span>
-                <strong>Net Import</strong>
-                <span className="pub-node-metric">{gridKw} kW</span>
-                <div className="pub-flow-bar"><i style={{ animationDelay: '1.1s' }} /></div>
-              </div>
-              <div className="pub-node-card">
-                <span style={{ fontSize: 11, color: 'var(--muted)' }}>Optimizer</span>
-                <strong>Projected Savings</strong>
-                <span className="pub-node-metric" style={{ color: '#15803d' }}>${savingsUsd}/d</span>
-                <div className="pub-flow-bar"><i style={{ animationDelay: '1.5s' }} /></div>
-              </div>
-            </div>
-            <div className="pub-stage-footer">
-              <span>Advisory schedule · Peak shaving active</span>
-              <Link to="/contact" style={{ color: '#24513a', fontWeight: 700 }}>Request live demo →</Link>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="pub-stats-band pub-reveal" data-home-reveal>
-        <div className="pub-container pub-stats-grid">
-          <div><div className="pub-stat-val">5 Roles</div><div className="pub-stat-lbl">Backend-enforced RBAC</div></div>
-          <div><div className="pub-stat-val">24h / 14d</div><div className="pub-stat-lbl">Async load forecasting</div></div>
-          <div><div className="pub-stat-val">7 Reports</div><div className="pub-stat-lbl">CSV & PDF exports</div></div>
-          <div><div className="pub-stat-val">100%</div><div className="pub-stat-lbl">Tenant-isolated data</div></div>
-        </div>
-      </section>
-
-      <section id="features" className="pub-section pub-reveal" data-home-reveal>
-        <div className="pub-container">
-          <div className="pub-section-head">
-            <Badge tone="green">CORE CAPABILITIES</Badge>
-            <h2>Everything energy teams need, built as one cohesive platform</h2>
-            <p>Recorded readings, facility asset diagrams, data-backed forecasting, advisory dispatch scenarios, and CSV/PDF reports.</p>
-          </div>
-          <div className="pub-feature-grid">
-            {FEATURES.map((feat) => (
-              <article key={feat.title} className="pub-feature-card">
-                <div className="pub-feature-icon"><Icon name={feat.icon} size={22} /></div>
-                <h3>{feat.title}</h3>
-                <p>{feat.description}</p>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section id="power-setups" className="pub-section pub-section-alt pub-reveal" data-home-reveal>
-        <div className="pub-container">
-          <div className="pub-section-head">
-            <Badge tone="green">COMMON POWER SETUPS</Badge>
-            <h2>See how different power sources fit together</h2>
-            <p>Choose a setup to understand who manages the equipment and how the model treats each source.</p>
-          </div>
-
-          <div className="pub-specialty-tabs" role="tablist" aria-label="Common power setups">
-            {SPECIALTIES.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={activeSpecialty === item.key}
-                className={`pub-specialty-tab ${activeSpecialty === item.key ? 'pub-specialty-tab-active' : ''}`}
-                onClick={() => setActiveSpecialty(item.key)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="pub-specialty-panel" key={specialty.key}>
-            <div>
-              <Badge tone="muted">{specialty.label.toUpperCase()}</Badge>
-              <h3 style={{ font: '800 24px/1.2 var(--heading)', margin: '10px 0 8px', color: '#1d2e23' }}>{specialty.headline}</h3>
-              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.65, color: '#5c6c61' }}>{specialty.summary}</p>
-              <ul className="pub-specialty-list">
-                {specialty.bullets.map((b) => (
-                  <li key={b}><Icon name="checkCircle" size={16} /> <span>{b}</span></li>
-                ))}
-              </ul>
-            </div>
-            <Card style={{ padding: 24, display: 'grid', gap: 12, background: '#fff' }}>
-              <Badge tone="muted">HOW IT WORKS</Badge>
-              <h3 style={{ margin: 0, font: '700 18px/1.35 var(--heading)', color: '#24513a' }}>{specialty.panelTitle}</h3>
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)', lineHeight: 1.65 }}>{specialty.panelCopy}</p>
-              <Link to="/register" className="button button-primary" style={{ justifySelf: 'start', marginTop: 6 }}>
-                Set up a workspace <Icon name="arrow" size={15} />
-              </Link>
-            </Card>
-          </div>
-        </div>
-      </section>
-
-      <section className="pub-section pub-reveal" data-home-reveal>
-        <div className="pub-container">
-          <div className="pub-cta-banner">
-            <div>
-              <h2>Ready to take control of your facility energy costs?</h2>
-              <p>Create your organization workspace in seconds or reach out to our engineering team for a guided walkthrough.</p>
-            </div>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              <Link to="/register" className="button button-secondary pub-btn-lg" style={{ color: '#1d2e23' }}>Create Free Account</Link>
-              <Link to="/contact" className="button button-plain pub-btn-lg" style={{ color: '#fff', borderColor: 'rgba(255,255,255,.35)', border: '1px solid rgba(255,255,255,.35)' }}>Contact Us</Link>
-            </div>
-          </div>
-        </div>
-      </section>
-      </div>
-    </PublicLayout>
   );
 }
 
@@ -396,7 +70,7 @@ export function AboutPage() {
         <div className="pub-container" style={{ maxWidth: 940, display: 'grid', gap: 28 }}>
           <div>
             <Badge tone="green" dot>ABOUT OPTIPOWER</Badge>
-            <h1 style={{ font: '800 38px/1.12 var(--heading)', letterSpacing: '-1.3px', margin: '12px 0 12px', color: '#1b2e22' }}>
+            <h1 style={{ font: '800 38px/1.12 var(--heading)', letterSpacing: '-1.3px', margin: '12px 0 12px' }}>
               Built for clarity, reliability, and real-world energy savings.
             </h1>
             <p style={{ fontSize: 15, lineHeight: 1.75, color: '#5c6b61', margin: 0 }}>
@@ -405,7 +79,7 @@ export function AboutPage() {
           </div>
 
           <Card style={{ padding: 26, display: 'grid', gap: 12, background: '#fff' }}>
-            <Badge tone="muted">ABOUT THE CREATOR & PHILOSOPHY</Badge>
+            <div><Badge tone="muted">ABOUT THE CREATOR & PHILOSOPHY</Badge></div>
             <h2 style={{ margin: '4px 0', fontSize: 22 }}>Engineering-first energy intelligence</h2>
             <p style={{ margin: 0, fontSize: 14, lineHeight: 1.7, color: '#5c6b61' }}>
               The workspace records facility and asset details, builds baseline or smoothing forecasts from historical readings, and estimates advisory dispatch scenarios. It does not verify readings against devices or control equipment.
@@ -479,11 +153,20 @@ export function PrivacyPage() {
               <Link to="/contact" style={{ color: '#24513a', fontWeight: 700 }}>Contact page</Link>.
             </p>
           </Card>
+
+          <Card style={{ padding: 22, display: 'grid', gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 18 }}>5. Error Reporting</h2>
+            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.7, color: '#5c6b61' }}>
+              When something fails, technical details such as the error, the page address, loading times and approximate location are sent to Sentry, our error reporting provider, and stored in the EU. We do not include passwords, cookies or form contents.
+            </p>
+          </Card>
         </div>
       </section>
     </PublicLayout>
   );
 }
+
+// shortcut: placeholder address, replace it with a real mailbox before going live.
 
 export function ContactPage() {
   const [form, setForm] = useState({ name: '', email: '', organization: '', facilityType: 'FACTORY', message: '' });
@@ -491,6 +174,8 @@ export function ContactPage() {
 
   function handleSubmit(event) {
     event.preventDefault();
+    const body = `${form.message}\n\n${form.name}\n${form.email}\n${form.organization} (${form.facilityType})`;
+    window.location.href = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`OptiPower inquiry from ${form.name}`)}&body=${encodeURIComponent(body)}`;
     setSubmitted(true);
   }
 
@@ -505,12 +190,12 @@ export function ContactPage() {
                 Contact OptiPower
               </h1>
               <p style={{ margin: 0, fontSize: 14, lineHeight: 1.7, color: '#5c6b61' }}>
-                Have questions about multi-site onboarding, sensor integrations, or enterprise optimization? Send us a note and our team will respond within one business day.
+                Have questions about multi-site onboarding, sensor integrations, or enterprise optimization? Send us a note by email.
               </p>
             </div>
 
             <Card style={{ padding: 18, display: 'grid', gap: 10 }}>
-              <div><strong style={{ fontSize: 13 }}>Engineering & Onboarding</strong><p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>hello@optipower.local</p></div>
+              <div><strong style={{ fontSize: 13 }}>Engineering & Onboarding</strong><p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>{CONTACT_EMAIL}</p></div>
               <div><strong style={{ fontSize: 13 }}>Security & Privacy</strong><p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>security@optipower.local</p></div>
               <div><strong style={{ fontSize: 13 }}>Existing Customers</strong><p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>Sign in and open <Link to="/support" style={{ color: '#24513a', fontWeight: 600 }}>Live Support Chat</Link> inside your workspace.</p></div>
             </Card>
@@ -520,12 +205,12 @@ export function ContactPage() {
             {submitted ? (
               <div style={{ display: 'grid', gap: 12, textAlign: 'center', padding: '20px 8px' }}>
                 <span className="empty-state-icon" style={{ margin: '0 auto' }}><Icon name="checkCircle" size={24} /></span>
-                <h2 style={{ margin: 0, fontSize: 20 }}>Message received</h2>
+                <h2 style={{ margin: 0, fontSize: 20 }}>Finish in your email app</h2>
                 <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)', lineHeight: 1.6 }}>
-                  Thanks, <strong>{form.name}</strong>! We’ve logged your inquiry for <strong>{form.organization || 'your facility'}</strong> and will reply to <strong>{form.email}</strong> shortly.
+                  Your email app should have opened with this message. It is not sent until you send it there. If nothing opened, write to <strong>{CONTACT_EMAIL}</strong>.
                 </p>
                 <Button variant="secondary" onClick={() => { setSubmitted(false); setForm({ name: '', email: '', organization: '', facilityType: 'FACTORY', message: '' }); }}>
-                  Send another message
+                  Write another message
                 </Button>
               </div>
             ) : (

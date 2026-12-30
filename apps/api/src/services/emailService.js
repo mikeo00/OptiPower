@@ -36,7 +36,7 @@ export async function sendAlertEmail({ to, subject, text, metadata = {} }) {
 
     return { status: 'SENT', error: null };
   } catch (err) {
-    logger.warn({ err, to, subject }, 'Alert email delivery failed');
+    logger.warn({ err, subject }, 'Alert email delivery failed');
     return {
       status: 'FAILED',
       error: err.message || 'Email delivery request failed',

@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireCsrf, requireOrganization } from '../middleware/auth.js';
-import { measurementSourceKwh } from '../services/sourceAttribution.js';
+import { facilityScope, requireAuth, requireCsrf, requireOrganization } from '../middleware/auth.js';
+import { energyBuckets, latestReadings } from '../services/energyRollup.js';
+import { hourlyRate, localParts } from '../services/tariffs.js';
 
 export const dashboardRouter = Router();
 
@@ -43,42 +44,23 @@ const overviewQuerySchema = z.object({
   source: z.enum(['all', 'grid', 'solar', 'battery', 'generator']).optional().default('all'),
 });
 
-function bucketStart(date, period) {
-  const d = new Date(date);
-  if (period === 'hourly') d.setUTCMinutes(0, 0, 0);
-  else if (period === 'weekly') { d.setUTCHours(0, 0, 0, 0); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); }
-  else if (period === 'monthly') { d.setUTCHours(0, 0, 0, 0); d.setUTCDate(1); }
-  else d.setUTCHours(0, 0, 0, 0);
-  return d;
-}
-
-function formatBucket(date, period) {
-  if (period === 'hourly') return date.toISOString().slice(11, 16);
-  if (period === 'monthly') return date.toLocaleDateString('en', { month: 'short', year: '2-digit', timeZone: 'UTC' });
-  if (period === 'weekly') return `Week of ${date.toISOString().slice(5, 10)}`;
-  return date.toISOString().slice(5, 10);
-}
-
-function tariffRate(tariff) {
-  const match = String(tariff ?? '').match(/\$?\s*(\d+(?:\.\d+)?)/);
-  return match ? Number(match[1]) : null;
-}
-
-function facilityTariffRate(facility, date) {
-  const plan = facility?.providerTariffPlan;
-  if (plan && [plan.offPeakRate, plan.shoulderRate, plan.peakRate].every((rate) => Number(rate) > 0)) {
-    let hour = date.getUTCHours();
-    try {
-      hour = Number(new Intl.DateTimeFormat('en', { timeZone: facility.timeZone || 'UTC', hour: '2-digit', hourCycle: 'h23' }).format(date));
-    } catch { /* use UTC if facility timezone is invalid */ }
-    const peak = Number(plan.peakStartHour) <= Number(plan.peakEndHour)
-      ? hour >= Number(plan.peakStartHour) && hour <= Number(plan.peakEndHour)
-      : hour >= Number(plan.peakStartHour) || hour <= Number(plan.peakEndHour);
-    if (peak) return Number(plan.peakRate);
-    return hour >= 7 && hour <= 22 ? Number(plan.shoulderRate) : Number(plan.offPeakRate);
+// `day` is a local calendar date, so buckets follow the facility's own days.
+function bucketOf(start, timeZone, period) {
+  const { day, hour } = localParts(start, timeZone);
+  if (period === 'hourly') return { key: `${day} ${String(hour).padStart(2, '0')}:00`, label: `${String(hour).padStart(2, '0')}:00` };
+  const date = new Date(`${day}T00:00:00Z`);
+  if (period === 'monthly') return { key: day.slice(0, 7), label: date.toLocaleDateString('en', { month: 'short', year: '2-digit', timeZone: 'UTC' }) };
+  if (period === 'weekly') {
+    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+    const monday = date.toISOString().slice(0, 10);
+    return { key: monday, label: `Week of ${monday.slice(5)}` };
   }
-  return tariffRate(facility?.energyTariff);
+  return { key: day, label: day.slice(5) };
 }
+
+const round2 = (value) => Math.round(value * 100) / 100;
+const sumOf = (rows, field) => rows.reduce((sum, row) => sum + Number(row[field] || 0), 0);
+const SOURCE_FIELDS = { grid: 'gridKwh', solar: 'solarKwh', battery: 'batteryKwh', generator: 'generatorKwh' };
 
 dashboardRouter.get(
   '/overview',
@@ -88,149 +70,140 @@ dashboardRouter.get(
     const parsed = overviewQuerySchema.safeParse(req.query);
     if (!parsed.success) throw httpError(400, 'INVALID_FILTERS', 'Invalid dashboard filter parameters');
     const { facilityId, dateRange, period, source } = parsed.data;
-    const org = await prisma.organization.findUnique({ where: { id: req.tenant.organizationId }, select: { kind: true } });
     const facilities = await prisma.facility.findMany({
-      where: org?.kind === 'PROVIDER'
-        ? { providerId: req.tenant.organizationId, providerConnectionStatus: 'APPROVED' }
-        : { organizationId: req.tenant.organizationId },
-      select: { id: true, name: true },
+      where: facilityScope(req.tenant),
+      select: {
+        id: true, name: true, energyTariff: true, timeZone: true, providerConnectionStatus: true,
+        providerTariffPlan: { select: { offPeakRate: true, shoulderRate: true, peakRate: true, peakStartHour: true, peakEndHour: true } },
+      },
       orderBy: { createdAt: 'asc' },
     });
-    const facilityIds = facilities.map((facility) => facility.id);
-
     if (facilityId !== 'all' && !facilities.some((f) => f.id === facilityId)) {
       throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found in this organization');
     }
+    const selected = facilities.filter((facility) => facilityId === 'all' || facility.id === facilityId);
+    const selectedIds = selected.map((facility) => facility.id);
 
     const now = new Date();
     const rangeMs = { '24h': 86400000, '7d': 7 * 86400000, '30d': 30 * 86400000, '90d': 90 * 86400000 }[dateRange];
     const since = new Date(now.getTime() - rangeMs);
-    const measurements = await prisma.energyMeasurement.findMany({
-      where: { facilityId: facilityId !== 'all' ? facilityId : { in: facilityIds }, dataSource: { not: 'SIMULATED' }, recordedAt: { gte: since, lte: now } },
-      include: { facility: { select: {
-        id: true, name: true, energyTariff: true, timeZone: true,
-        providerTariffPlan: { select: { offPeakRate: true, shoulderRate: true, peakRate: true, peakStartHour: true, peakEndHour: true } },
-      } } },
-      orderBy: { recordedAt: 'asc' },
-      take: 10000,
-    });
-    const simulatedExcludedCount = await prisma.energyMeasurement.count({
-      where: { facilityId: facilityId !== 'all' ? facilityId : { in: facilityIds }, dataSource: 'SIMULATED', recordedAt: { gte: since, lte: now } },
-    });
-    const buckets = new Map();
-    let pricedMeasurementCount = 0;
-    let unpricedMeasurementCount = 0;
-    for (const m of measurements) {
-      const start = bucketStart(m.recordedAt, period);
-      const key = start.toISOString();
-      const row = buckets.get(key) ?? { start, totalKwh: 0, gridKwh: 0, solarKwh: 0, batteryKwh: 0, generatorKwh: 0, unattributedKwh: 0, costUsd: 0, demandKw: 0, count: 0 };
-      const kwh = Number(m.consumptionKwh || 0);
-      const sourceEnergy = measurementSourceKwh(m);
-      const renewableKwh = sourceEnergy.solarKwh;
-      const gridKwh = sourceEnergy.gridKwh;
-      const batteryKwh = sourceEnergy.batteryKwh;
-      const generatorKwh = sourceEnergy.generatorKwh;
-      const measuredSourceKwh = source === 'grid' ? gridKwh : source === 'solar' ? renewableKwh : source === 'generator' ? generatorKwh : source === 'battery' ? batteryKwh : kwh;
-      row.totalKwh += measuredSourceKwh;
-      row.gridKwh += source === 'all' || source === 'grid' ? gridKwh : 0;
-      row.solarKwh += source === 'all' || source === 'solar' ? renewableKwh : 0;
-      row.batteryKwh += source === 'all' || source === 'battery' ? batteryKwh : 0;
-      row.generatorKwh += source === 'all' || source === 'generator' ? generatorKwh : 0;
-      row.unattributedKwh += source === 'all' ? sourceEnergy.unattributedKwh : 0;
-      const rate = facilityTariffRate(m.facility, m.recordedAt);
-      if (rate != null && m.sourceBreakdownComplete) { row.costUsd += gridKwh * rate; pricedMeasurementCount += 1; }
-      else unpricedMeasurementCount += 1;
-      row.demandKw = Math.max(row.demandKw, Number(m.powerDemandKw || 0) + Number(m.unservedKw || 0));
-      row.count += 1;
-      buckets.set(key, row);
-    }
-    const series = [...buckets.values()].sort((a, b) => a.start - b.start).map((r) => ({
-      label: formatBucket(r.start, period), totalKwh: Math.round(r.totalKwh * 100) / 100,
-      gridKwh: Math.round(r.gridKwh * 100) / 100, solarKwh: Math.round(r.solarKwh * 100) / 100,
-      batteryKwh: Math.round(r.batteryKwh * 100) / 100, generatorKwh: Math.round(r.generatorKwh * 100) / 100,
-      unattributedKwh: Math.round(r.unattributedKwh * 100) / 100, predictedKwh: null, costUsd: unpricedMeasurementCount ? null : Math.round(r.costUsd * 100) / 100,
-    }));
-    const totalConsumptionKwh = series.reduce((sum, p) => sum + p.totalKwh, 0);
-    const totalGridKwh = series.reduce((sum, p) => sum + p.gridKwh, 0);
-    const totalSolarKwh = series.reduce((sum, p) => sum + p.solarKwh, 0);
-    const totalGeneratorKwh = series.reduce((sum, p) => sum + p.generatorKwh, 0);
-    const totalBatteryKwh = series.reduce((sum, p) => sum + p.batteryKwh, 0);
-    const totalUnattributedKwh = series.reduce((sum, p) => sum + p.unattributedKwh, 0);
-    const sourceBreakdownAvailable = measurements.some((measurement) => measurement.sourceBreakdownComplete);
-    const completeSourceHistory = measurements.length > 0 && measurements.every((measurement) => measurement.sourceBreakdownComplete);
-    const energyCostUsd = pricedMeasurementCount && !unpricedMeasurementCount
-      ? Math.round(series.reduce((sum, p) => sum + p.costUsd, 0) * 100) / 100
-      : null;
-    const renewableSharePct = completeSourceHistory && totalConsumptionKwh ? Math.round(totalSolarKwh / totalConsumptionKwh * 1000) / 10 : null;
-    const gridDependencyPct = completeSourceHistory && totalConsumptionKwh ? Math.round(totalGridKwh / totalConsumptionKwh * 1000) / 10 : null;
-    const currentDemandKw = measurements.length
-      ? Number(measurements.at(-1).powerDemandKw) + Number(measurements.at(-1).unservedKw || 0)
-      : null;
-    const peakDemandKw = measurements.length
-      ? Math.max(...measurements.map((m) => Number(m.powerDemandKw || 0) + Number(m.unservedKw || 0)))
-      : null;
-    const latestBatteryMeasurement = [...measurements].reverse().find((measurement) => measurement.batterySocPct != null);
-    const carbonEmissionsKg = Math.round(totalGridKwh * 0.41);
-    const alertWhere = org?.kind === 'PROVIDER'
-      ? { organizationId: req.tenant.organizationId, status: { not: 'RESOLVED' } }
-      : { organizationId: req.tenant.organizationId, facilityId: facilityId !== 'all' ? facilityId : { in: facilityIds }, status: { not: 'RESOLVED' } };
-    const [alerts, totalActiveAlerts, criticalAlertsCount, warningAlertsCount] = await Promise.all([
-      prisma.alert.findMany({
-        where: alertWhere,
-        include: { facility: { select: { name: true } } },
+    const alertWhere = {
+      organizationId: req.tenant.organizationId,
+      status: { not: 'RESOLVED' },
+      ...(req.tenant.kind === 'PROVIDER' ? {} : { facilityId: { in: selectedIds } }),
+    };
+    const [rows, latest, simulatedExcludedCount, forecasts, alerts, alertCounts] = await Promise.all([
+      energyBuckets({ facilityIds: selectedIds, since, until: now }),
+      latestReadings(selectedIds, { since }),
+      prisma.energyMeasurement.count({ where: { facilityId: { in: selectedIds }, dataSource: 'SIMULATED', recordedAt: { gte: since, lte: now } } }),
+      prisma.forecastRun.findMany({
+        where: { facilityId: { in: selectedIds }, granularity: 'HOURLY', status: 'COMPLETED', origin: { not: 'SIMULATED' }, createdAt: { gte: new Date(now.getTime() - 86400000) } },
+        distinct: ['facilityId'],
         orderBy: { createdAt: 'desc' },
-        take: 5,
+        select: { facilityId: true, points: { where: { targetAt: { gte: now } }, orderBy: { targetAt: 'asc' }, take: 24, select: { targetAt: true, predictedKwh: true } } },
       }),
-      prisma.alert.count({ where: alertWhere }),
-      prisma.alert.count({ where: { ...alertWhere, severity: 'CRITICAL' } }),
-      prisma.alert.count({ where: { ...alertWhere, severity: 'WARNING' } }),
+      prisma.alert.findMany({ where: alertWhere, include: { facility: { select: { name: true } } }, orderBy: { createdAt: 'desc' }, take: 5 }),
+      prisma.alert.groupBy({ by: ['severity'], where: alertWhere, _count: true }),
     ]);
+    const facilityById = new Map(selected.map((facility) => [facility.id, facility]));
+
+    const buckets = new Map();
     const facilityTotals = new Map();
-    for (const m of measurements) {
-      const entry = facilityTotals.get(m.facilityId) ?? { facilityId: m.facilityId, facilityName: m.facility.name, consumptionKwh: 0, costUsd: 0, solarKwh: 0, sourceBreakdownComplete: true };
-      entry.consumptionKwh += Number(m.consumptionKwh || 0);
-      entry.solarKwh += measurementSourceKwh(m).solarKwh;
-      entry.sourceBreakdownComplete = entry.sourceBreakdownComplete && m.sourceBreakdownComplete;
-      const rate = facilityTariffRate(m.facility, m.recordedAt);
-      if (rate != null && m.sourceBreakdownComplete) entry.costUsd += measurementSourceKwh(m).gridKwh * rate;
-      facilityTotals.set(m.facilityId, entry);
+    for (const row of rows) {
+      const facility = facilityById.get(row.facilityId);
+      const rate = row.purchasedKwh > 0 ? hourlyRate(facility, row.start) : 0;
+      row.costUsd = rate == null || !row.sourcesComplete ? null : row.purchasedKwh * rate;
+      const { key, label } = bucketOf(row.start, facility.timeZone, period);
+      if (!buckets.has(key)) buckets.set(key, { label, rows: [] });
+      buckets.get(key).rows.push(row);
+      if (!facilityTotals.has(facility.id)) facilityTotals.set(facility.id, []);
+      facilityTotals.get(facility.id).push(row);
     }
-    const facilityComparison = [...facilityTotals.values()].map((f) => ({ ...f, renewablePct: f.sourceBreakdownComplete && f.consumptionKwh ? Math.round(f.solarKwh / f.consumptionKwh * 1000) / 10 : null }));
+    const costOf = (list) => list.some((row) => row.costUsd == null) ? null : round2(sumOf(list, 'costUsd'));
+    const predictedByKey = new Map();
+    for (const { facilityId: id, points } of forecasts) {
+      for (const point of points) {
+        const { key, label } = bucketOf(point.targetAt, facilityById.get(id).timeZone, period);
+        const entry = predictedByKey.get(key) ?? { label, kwh: 0 };
+        entry.kwh += point.predictedKwh;
+        predictedByKey.set(key, entry);
+      }
+    }
+    // Forecasts belong on the chart only at the hourly scale they were made for.
+    const showForecast = period === 'hourly' && source === 'all' && forecasts.length === selected.length;
+    const keys = new Set([...buckets.keys(), ...(showForecast ? predictedByKey.keys() : [])]);
+    const series = [...keys].sort().map((key) => {
+      const list = buckets.get(key)?.rows;
+      const energy = (name) => !list ? null : source === 'all' || source === name ? round2(sumOf(list, SOURCE_FIELDS[name])) : 0;
+      return {
+        label: buckets.get(key)?.label ?? predictedByKey.get(key).label,
+        totalKwh: list ? round2(sumOf(list, SOURCE_FIELDS[source] ?? 'kwh')) : null,
+        gridKwh: energy('grid'),
+        solarKwh: energy('solar'),
+        batteryKwh: energy('battery'),
+        generatorKwh: energy('generator'),
+        unattributedKwh: list ? (source === 'all' ? round2(sumOf(list, 'unattributedKwh')) : 0) : null,
+        predictedKwh: showForecast && predictedByKey.has(key) ? round2(predictedByKey.get(key).kwh) : null,
+        costUsd: list ? costOf(list) : null,
+      };
+    });
+    const totalKwh = sumOf(rows, 'kwh');
+    const totalGridKwh = sumOf(rows, 'gridKwh');
+    const totalSolarKwh = sumOf(rows, 'solarKwh');
+    const completeSourceHistory = rows.length > 0 && rows.every((row) => row.sourcesComplete);
+    const energyCostUsd = rows.length ? costOf(rows) : null;
+    const share = (kwh) => completeSourceHistory && totalKwh ? Math.round(kwh / totalKwh * 1000) / 10 : null;
+    // Facilities peak at different times, so demand is added hour by hour before taking the peak.
+    const demandByHour = new Map();
+    for (const row of rows) demandByHour.set(+row.start, (demandByHour.get(+row.start) ?? 0) + row.peakKw);
+    const batteryReadings = latest.filter((reading) => reading.batterySocPct != null);
+    const countOf = (severity) => alertCounts.find((item) => item.severity === severity)?._count ?? 0;
+    const facilityComparison = [...facilityTotals].map(([id, list]) => ({
+      facilityId: id,
+      facilityName: facilityById.get(id).name,
+      consumptionKwh: round2(sumOf(list, 'kwh')),
+      costUsd: costOf(list),
+      solarKwh: round2(sumOf(list, 'solarKwh')),
+      renewablePct: list.every((row) => row.sourcesComplete) && sumOf(list, 'kwh') ? Math.round(sumOf(list, 'solarKwh') / sumOf(list, 'kwh') * 1000) / 10 : null,
+    }));
 
     res.json({
       success: true,
       data: {
         filters: { facilityId, dateRange, period, source },
-        facilities,
+        facilities: facilities.map(({ id, name }) => ({ id, name })),
         kpis: {
-          totalConsumptionKwh,
+          totalConsumptionKwh: round2(source === 'all' ? totalKwh : sumOf(rows, SOURCE_FIELDS[source])),
           consumptionDeltaPct: null,
-          currentDemandKw,
-          peakDemandKw,
+          currentDemandKw: latest.length ? round2(sumOf(latest, 'powerDemandKw') + sumOf(latest, 'unservedKw')) : null,
+          peakDemandKw: rows.length ? round2(Math.max(...demandByHour.values())) : null,
           energyCostUsd,
-          energyCostAvailable: Boolean(pricedMeasurementCount && !unpricedMeasurementCount),
+          energyCostAvailable: energyCostUsd != null,
           costDeltaPct: null,
-          renewableSharePct,
-          solarKwh: totalSolarKwh,
-          batteryKwh: totalBatteryKwh,
-          generatorKwh: totalGeneratorKwh,
-          gridDependencyPct,
-          gridKwh: totalGridKwh,
-          unattributedKwh: totalUnattributedKwh,
-          sourceBreakdownAvailable,
+          renewableSharePct: share(totalSolarKwh),
+          solarKwh: round2(totalSolarKwh),
+          batteryKwh: round2(sumOf(rows, 'batteryKwh')),
+          generatorKwh: round2(sumOf(rows, 'generatorKwh')),
+          gridDependencyPct: share(totalGridKwh),
+          gridKwh: round2(totalGridKwh),
+          unattributedKwh: round2(sumOf(rows, 'unattributedKwh')),
+          sourceBreakdownAvailable: rows.some((row) => row.completeCount > 0),
           sourceBreakdownComplete: completeSourceHistory,
-          batteryChargePct: latestBatteryMeasurement?.batterySocPct ?? null,
-          batteryStatus: latestBatteryMeasurement
-            ? latestBatteryMeasurement.dataSource === 'MODELLED' ? 'Modelled from asset charge state' : 'Recorded meter value'
-            : 'No battery charge reading',
-          carbonEmissionsKg: completeSourceHistory ? carbonEmissionsKg : null,
+          batteryChargePct: batteryReadings.length ? Math.round(sumOf(batteryReadings, 'batterySocPct') / batteryReadings.length * 10) / 10 : null,
+          batteryStatus: !batteryReadings.length
+            ? 'No battery charge reading'
+            : `${batteryReadings.every((reading) => reading.dataSource === 'MODELLED') ? 'Modelled from asset charge state' : 'Recorded meter value'}${batteryReadings.length > 1 ? `, average of ${batteryReadings.length} facilities` : ''}`,
+          carbonEmissionsKg: completeSourceHistory ? Math.round(totalGridKwh * 0.41) : null,
           carbonDeltaPct: null,
-          activeAlerts: totalActiveAlerts,
-          criticalAlerts: criticalAlertsCount,
-          warningAlerts: warningAlertsCount,
+          activeAlerts: alertCounts.reduce((sum, item) => sum + item._count, 0),
+          criticalAlerts: countOf('CRITICAL'),
+          warningAlerts: countOf('WARNING'),
           efficiencyScore: null,
           efficiencyGrade: null,
-          predictedConsumptionKwh: null,
+          // Shown only when every selected facility has a recent hourly forecast.
+          predictedConsumptionKwh: selected.length && forecasts.length === selected.length
+            ? round2(forecasts.reduce((sum, run) => sum + sumOf(run.points, 'predictedKwh'), 0))
+            : null,
           forecastConfidencePct: null,
         },
         series: {
@@ -238,9 +211,9 @@ dashboardRouter.get(
           facilityComparison,
         },
         alerts: alerts.map((a) => ({ id: a.id, severity: a.severity.toLowerCase(), title: a.title, facilityName: a.facility?.name ?? 'Workspace', timestamp: a.createdAt })),
-        dataAvailable: measurements.length > 0,
-        meterDataAvailable: measurements.some((measurement) => measurement.dataSource === 'SENSOR' || measurement.dataSource === 'EXTERNAL_API'),
-        modelledDataAvailable: measurements.some((measurement) => measurement.dataSource === 'MODELLED'),
+        dataAvailable: rows.length > 0,
+        meterDataAvailable: rows.some((row) => row.meteredCount > 0),
+        modelledDataAvailable: rows.some((row) => row.meteredCount < row.count),
         simulatedExcludedCount,
       },
     });
