@@ -116,10 +116,10 @@ In **Settings → Organizations and members**, Owners can create worker accounts
 Roles determine which screens and changes a person can access. In general:
 
 - **Owner:** organization-wide administration, people, facilities, and settings.
-- **Manager:** day-to-day facility administration and operational planning.
-- **Analyst:** reads and analyzes data; can use forecasting and reports. Map editing is allowed for map layout, but does not grant physical equipment control.
-- **Technician:** records readings and maintains equipment records and diagrams.
-- **Support:** limited workspace/support access.
+- **Manager:** runs the facilities: adds sites, pays electricity checks, approves work, and adds analysts and technicians.
+- **Analyst:** runs forecasts, optimization scenarios, and reports. Cannot change equipment, edit the energy diagram, or close alerts.
+- **Technician:** records readings, maintains equipment records and the energy diagram, resolves alerts, and submits finished work.
+- **Support:** assigns and prioritizes support tickets, writes internal notes, acknowledges alerts, and sees the activity log.
 
 Give each person only the access they need. A role or facility assignment controls access in the application; it does not certify a person's electrical qualifications.
 

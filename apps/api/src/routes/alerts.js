@@ -19,6 +19,7 @@ const ALERT_CATEGORIES = [
   'SENSOR_DISCONNECTION',
   'FORECASTED_PEAK_DEMAND',
   'OPTIMIZATION_RECOMMENDATION',
+  'BILLING',
 ];
 
 const createAlertSchema = z.object({
@@ -193,7 +194,7 @@ alertsRouter.post(
 alertsRouter.patch(
   '/:alertId/acknowledge',
   requireCsrf,
-  requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
+  requireRole('OWNER', 'MANAGER', 'TECHNICIAN', 'SUPPORT'),
   asyncHandler(async (req, res) => {
     const existing = await prisma.alert.findFirst({
       where: { id: req.params.alertId, organizationId: req.tenant.organizationId },
@@ -238,6 +239,9 @@ alertsRouter.patch(
       where: { id: req.params.alertId, organizationId: req.tenant.organizationId },
     });
     if (!existing) throw httpError(404, 'ALERT_NOT_FOUND', 'Alert not found');
+    if (existing.metadata?.invoiceId && existing.status !== 'RESOLVED') {
+      throw httpError(409, 'PAYMENT_REQUIRED', 'Pay this monthly check to close the alert');
+    }
 
     const alert = await prisma.alert.update({
       where: { id: existing.id },

@@ -34,7 +34,7 @@ async function render(name, path) {
 }
 
 test('every public page renders with one main heading, and every form field has a label', async () => {
-  for (const [name, path] of [['HomePage', '/home'], ['AboutPage', '/about'], ['ContactPage', '/contact'], ['PrivacyPage', '/privacy'], ['LoginPage', '/login'], ['RegisterPage', '/register'], ['ForgotPasswordPage', '/forgot-password']]) {
+  for (const [name, path] of [['HomePage', '/'], ['AboutPage', '/about'], ['ContactPage', '/contact'], ['PrivacyPage', '/privacy'], ['LoginPage', '/login'], ['RegisterPage', '/register'], ['ForgotPasswordPage', '/forgot-password']]) {
     const html = await render(name, path);
     assert.equal(html.match(/<h1[ >]/g)?.length, 1, `${name} has one h1`);
     const fields = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*>/g)].map(([tag]) => tag).filter((tag) => !/type="hidden"/.test(tag));
@@ -48,7 +48,7 @@ test('every public page renders with one main heading, and every form field has 
 });
 
 test('the home page says its numbers are samples and does not promise live equipment data', async () => {
-  const html = await render('HomePage', '/home');
+  const html = await render('HomePage', '/');
   assert.match(html, /Illustrative demo data/);
   assert.doesNotMatch(html, /real[- ]time/i);
 });

@@ -22,6 +22,7 @@ import {
   Skeleton,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
+import { money } from '../lib/format.js';
 import { useLatestLoad, useSocketEvents } from '../lib/live.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 import { useLocale } from '../lib/LocaleContext.jsx';
@@ -127,7 +128,7 @@ export function ForecastingPage({ role, onNotify }) {
         },
       });
       setSelectedRunId(res.run.id);
-      onNotify?.(`Forecast job queued (${res.queue.transport}).`);
+      onNotify?.('Forecast started.', 'info');
       await loadForecasts();
     } catch (cause) {
       setError(cause.message || 'Unable to queue forecast job.');
@@ -286,7 +287,7 @@ export function ForecastingPage({ role, onNotify }) {
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Forecasted energy cost</span>
-              <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>{activeRun.forecastedCostUsd == null ? '—' : `$${activeRun.forecastedCostUsd}`}</h2>
+              <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>{activeRun.forecastedCostUsd == null ? '—' : money(activeRun.forecastedCostUsd)}</h2>
               <small style={{ color: 'var(--muted)' }}>
                 {activeRun.assumptions?.tariffRateUsdPerKwh == null ? 'Rate not recorded' : `At $${activeRun.assumptions.tariffRateUsdPerKwh}/kWh ${activeRun.assumptions.tariffIsDefault ? '(app default, this facility’s tariff has no price)' : 'average tariff'}`}{activeRun.assumptions?.purchasedSharePct != null && ` · ${activeRun.assumptions.purchasedSharePct}% of energy is bought`}
               </small>

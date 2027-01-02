@@ -2,16 +2,18 @@ import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { Icon } from '../components/Icon.jsx';
+import { LanguageButton } from '../components/LanguageButton.jsx';
+import { LogoMark } from '../components/LogoMark.jsx';
 import { Badge, Button, Select, TextInput } from '../components/ui/index.jsx';
 import { ApiError, apiRequest } from '../lib/api.js';
 
 function getNextPath(search) {
   const next = new globalThis.URLSearchParams(search).get('next');
-  return next?.startsWith('/') && !next.startsWith('//') ? next : '/';
+  return next?.startsWith('/') && !next.startsWith('//') ? next : '/overview';
 }
 
 function AuthFrame({ eyebrow, title, description, children, footer }) {
-  return <main className="auth-page"><div className="auth-decoration" aria-hidden="true"><i/><i/><i/></div><section className="auth-card"><Link className="brand auth-brand" to="/"><span className="brand-mark"><Icon name="bolt" size={18} strokeWidth={2.1}/></span><span>OptiPower</span></Link><div className="auth-heading"><Badge tone="green" dot>{eyebrow}</Badge><h1>{title}</h1><p>{description}</p></div>{children}<div className="auth-footer">{footer}</div><p className="auth-security"><Icon name="checkCircle" size={14}/> Secure account access</p></section><p className="auth-copyright">OPTIPOWER <span>·</span> ENERGY MANAGEMENT PLATFORM</p></main>;
+  return <main className="auth-page"><div className="auth-decoration" aria-hidden="true"><i/><i/><i/></div><section className="auth-card"><Link className="brand auth-brand" to="/"><LogoMark/><span>OptiPower</span></Link><LanguageButton/><div className="auth-heading"><Badge tone="green" dot>{eyebrow}</Badge><h1>{title}</h1><p>{description}</p></div>{children}<div className="auth-footer">{footer}</div><p className="auth-security"><Icon name="checkCircle" size={14}/> Secure account access</p></section><p className="auth-copyright">OPTIPOWER <span>·</span> ENERGY MANAGEMENT PLATFORM</p></main>;
 }
 
 function FormError({ message }) {
@@ -63,7 +65,7 @@ export function RegisterPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  if (session) return <Navigate to="/" replace/>;
+  if (session) return <Navigate to="/overview" replace/>;
 
   async function submit(event) {
     event.preventDefault();
@@ -184,10 +186,10 @@ export function AcceptInvitationPage() {
   async function accept() {
     setError('');
     setSubmitting(true);
-    try { await acceptInvitation(token); navigate('/', { replace: true }); }
+    try { await acceptInvitation(token); navigate('/overview', { replace: true }); }
     catch (cause) { setError(cause instanceof ApiError ? cause.message : 'Unable to accept this invitation.'); }
     finally { setSubmitting(false); }
   }
 
-  return <AuthFrame eyebrow="INVITATION" title="Join an organization" description={`Signed in as ${session.user.email}. Accept this invitation to add the organization to your account.`} footer={<Link to="/">Return to workspace</Link>}><FormError message={error}/><div className="auth-invite-actions"><Button variant="primary" className="auth-submit" disabled={submitting} onClick={accept}>{submitting ? 'Joining…' : 'Accept invitation'} {!submitting && <Icon name="arrow" size={16}/>}</Button></div></AuthFrame>;
+  return <AuthFrame eyebrow="INVITATION" title="Join an organization" description={`Signed in as ${session.user.email}. Accept this invitation to add the organization to your account.`} footer={<Link to="/overview">Return to workspace</Link>}><FormError message={error}/><div className="auth-invite-actions"><Button variant="primary" className="auth-submit" disabled={submitting} onClick={accept}>{submitting ? 'Joining…' : 'Accept invitation'} {!submitting && <Icon name="arrow" size={16}/>}</Button></div></AuthFrame>;
 }

@@ -40,7 +40,7 @@ const STEPS = [
 export function HomePage() {
   const { session } = useAuth();
   const { hash, key } = useLocation();
-  const start = session ? '/' : '/register';
+  const start = session ? '/overview' : '/register';
 
   useEffect(() => {
     if (hash) document.getElementById(hash.slice(1))?.scrollIntoView();
@@ -56,7 +56,7 @@ export function HomePage() {
             <p>An intelligent energy management platform that helps businesses monitor their infrastructure, optimize consumption, and reduce operational energy costs.</p>
             <div className="home-actions">
               <Link to={start} className="button button-primary pub-btn-lg">{session ? 'Open Workspace' : 'Get Started'}</Link>
-              <Link to="/home#analytics" className="button button-secondary pub-btn-lg">Explore Platform</Link>
+              <Link to="/#analytics" className="button button-secondary pub-btn-lg">Explore Platform</Link>
             </div>
           </div>
           <DashboardPreview />

@@ -10,6 +10,7 @@ import {
   Skeleton,
   TextInput,
 } from '../components/ui/index.jsx';
+import { PayInvoiceDialog } from '../components/PayInvoiceDialog.jsx';
 import { apiRequest } from '../lib/api.js';
 import { useLatestLoad, usePolling, useSocketEvents } from '../lib/live.js';
 
@@ -18,13 +19,14 @@ const STATUS_TONE = { OPEN: 'danger', ACKNOWLEDGED: 'warning', RESOLVED: 'succes
 
 export function NotificationsPage({ role, onNotify }) {
   const canManage = role === 'owner' || role === 'manager' || role === 'technician';
+  const canAcknowledge = canManage || role === 'support';
   const isOwnerOrManager = role === 'owner' || role === 'manager';
   const navigate = useNavigate();
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
-  const [facilityFilter, setFacilityFilter] = useState('all');
+  const [facilityFilter, setFacilityFilter] = useState(() => new globalThis.URLSearchParams(window.location.search).get('facilityId') || 'all');
   const [unreadOnly, setUnreadOnly] = useState(false);
 
   const [data, setData] = useState(null);
@@ -32,6 +34,7 @@ export function NotificationsPage({ role, onNotify }) {
   const [error, setError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [payTarget, setPayTarget] = useState(null);
   const [form, setForm] = useState({
     facilityId: '',
     category: 'HIGH_CONSUMPTION',
@@ -232,10 +235,13 @@ export function NotificationsPage({ role, onNotify }) {
                 {!alert.isRead && (
                   <Button size="sm" variant="plain" onClick={() => updateAlert(alert.id, 'read')}>Mark read</Button>
                 )}
-                {canManage && alert.status === 'OPEN' && (
+                {isOwnerOrManager && alert.metadata?.invoiceId && alert.status !== 'RESOLVED' && (
+                  <Button size="sm" variant="primary" onClick={() => setPayTarget({ id: alert.metadata.invoiceId, description: alert.message })}>Pay</Button>
+                )}
+                {canAcknowledge && !alert.metadata?.invoiceId && alert.status === 'OPEN' && (
                   <Button size="sm" variant="secondary" onClick={() => updateAlert(alert.id, 'acknowledge')}>Acknowledge</Button>
                 )}
-                {canManage && alert.status !== 'RESOLVED' && (
+                {canManage && !alert.metadata?.invoiceId && alert.status !== 'RESOLVED' && (
                   <Button size="sm" variant="primary" onClick={() => updateAlert(alert.id, 'resolve')}>Resolve</Button>
                 )}
                 <Button
@@ -286,6 +292,8 @@ export function NotificationsPage({ role, onNotify }) {
           ))}
         </div>
       )}
+
+      <PayInvoiceDialog invoice={payTarget} onClose={() => setPayTarget(null)} onPaid={() => { onNotify?.('Monthly check paid.'); loadAlerts(); }} onError={setError} />
 
       <Modal error={error}
         open={modalOpen}

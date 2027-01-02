@@ -1,12 +1,14 @@
 import { env } from './config/env.js';
-import { startRabbitConsumers } from './lib/jobQueue.js';
+import { openEventPublisher, startRabbitConsumers } from './lib/jobQueue.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
+import { relayOrgEvents } from './lib/realtime.js';
 import { JOB_HANDLERS, startScheduledTasks } from './services/jobs.js';
 
 async function main() {
   logger.info({ rabbitmq: Boolean(env.RABBITMQ_URL) }, 'Starting OptiPower background worker');
   const connection = env.RABBITMQ_URL ? await startRabbitConsumers(JOB_HANDLERS) : null;
+  if (connection) relayOrgEvents(await openEventPublisher(connection));
   const stopTasks = startScheduledTasks();
   let stopping = false;
 

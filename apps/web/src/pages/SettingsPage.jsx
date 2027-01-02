@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Badge, Button, Card, ConfirmDialog, DataTable, Select, Tabs, TextInput } from '../components/ui/index.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
+import { roleDescriptions, roleLabels } from '../lib/navigation.js';
 
 const defaultSettings = { displayName: '', timeZone: 'Asia/Beirut', density: 'comfortable', weeklyDigest: true, alertEmails: true, productUpdates: false };
 const settingsTabs = [{ value: 'profile', label: 'Profile' }, { value: 'preferences', label: 'Preferences' }, { value: 'notifications', label: 'Notifications' }, { value: 'organizations', label: 'Organizations & members' }];
@@ -166,8 +167,8 @@ function OrganizationSettings({ session, onSessionChanged, onNotify }) {
       });
       setMembers((current) => [...current, result.worker]);
       setWorkerForm({ fullName: '', email: '', password: '', role: 'TECHNICIAN', facilityIds: [] });
-      onNotify(result.existingAccount
-        ? `${result.worker.user.fullName} already had an account and was added to this organization. Their existing password still applies.`
+      onNotify(result.worker.existingAccount
+        ? `${result.worker.user.fullName} belongs to another organization and was added to this one too. They keep the password they already use.`
         : `Worker account created for ${result.worker.user.fullName}.`);
     } catch (cause) { setError(cause.message); }
     finally { setCreatingWorker(false); }
@@ -210,6 +211,7 @@ function OrganizationSettings({ session, onSessionChanged, onNotify }) {
     <div className="organization-current"><div><span className="field-label">ACTIVE ORGANIZATION</span><strong>{organization?.name ?? 'No active organization'}</strong><small style={{ display: 'block', color: 'var(--muted)' }}>{organization?.kind ?? 'CONSUMER'} · {(organization?.category ?? 'GENERAL').replace(/_/g, ' ')}</small></div><Badge>{organization?.role ?? 'No role'}</Badge></div>
     {isOwner && <form className="organization-name-form" onSubmit={saveOrganizationName}><TextInput label="Organization name" minLength={2} maxLength={100} required value={organizationName} onChange={(event) => setOrganizationName(event.target.value)}/><Button type="submit" variant="secondary" disabled={savingName || organizationName === organization?.name}>{savingName ? 'Saving…' : 'Save name'}</Button></form>}
     <form className="create-organization-form" onSubmit={createOrganization}><TextInput label="Create another organization" placeholder="Organization name" minLength={2} maxLength={100} required value={newOrganizationName} onChange={(event) => setNewOrganizationName(event.target.value)}/><Button type="submit" variant="primary" disabled={creatingOrganization}>{creatingOrganization ? 'Creating…' : 'Create organization'}</Button><p>Creating it switches your current session to the new organization.</p></form>
+    <details className="role-guide"><summary>What can each role do?</summary><dl>{Object.entries(roleDescriptions).map(([key, text]) => <div key={key}><dt>{roleLabels[key]}</dt><dd>{text}</dd></div>)}</dl></details>
     {canCreateWorkers && <>
       <form className="invite-form" onSubmit={createWorker} style={{ marginTop: 18 }}>
         <div><h3>Create worker account</h3><p>{isOwner ? 'Owners can create Managers, Analysts, Technicians, and Support accounts and assign them to facilities.' : 'Managers can create Analyst and Technician accounts for facilities in this organization.'}</p></div>
@@ -219,6 +221,7 @@ function OrganizationSettings({ session, onSessionChanged, onNotify }) {
           <TextInput label="Initial password (12+ chars)" type="password" required minLength={12} value={workerForm.password} onChange={(e) => setWorkerForm({ ...workerForm, password: e.target.value })} />
           <Select label="Role" value={workerForm.role} onChange={(e) => setWorkerForm({ ...workerForm, role: e.target.value })} options={workerRoleOptions} />
         </div>
+        <p className="widget-kpi-sub">{roleDescriptions[workerForm.role.toLowerCase()]}</p>
         {facilities.length > 0 && ['MANAGER', 'TECHNICIAN'].includes(workerForm.role) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, margin: '8px 0' }}>
             <span className="field-label" style={{ width: '100%' }}>Assign to facilities:</span>

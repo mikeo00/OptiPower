@@ -99,6 +99,15 @@ Calculated on the fly from your facility's configuration + live weather from Ope
    - While `Solar output > Facility demand`, **`Battery charge (%)` (blue line) increases** toward `100%`.
    - Later, if you run a nighttime start time (e.g., `22:00`), `Solar output` is **`0 kW`**, `Battery charge (%)` **decreases** as it covers demand, and once empty, **`Unserved demand` (red line)** rises and creates a `POWER_OUTAGE` alert in **Notifications**.
 
+#### Try other equipment without touching the real one
+The **Test assets** table in Simulation Lab is a copy of the facility's assets.
+1. Click **Edit**, **Remove** or **+ Add asset**. The line under the table counts what you changed.
+2. Click **Run fast-forward**, then **Test optimizer with these simulated intervals**. Both use the test assets. Open **Assets**: the originals have not changed.
+3. Go back to Simulation Lab. Your test assets are still there until you reload the page.
+4. **Undo all changes** brings the originals back. **Copy to original assets** asks for confirmation, then changes the real inventory.
+
+A shortage caused by test assets does not create an outage alert. Technicians can copy edits and additions, but only an owner or manager can remove original assets.
+
 ### Test 3: Provider Organization + Capacity Reservation + TOU Billing
 1. Register a second account as an **Electricity Provider Company** (e.g., `Beirut Microgrid Co`).
 2. Go to **Provider grid**:
@@ -113,7 +122,8 @@ Calculated on the fly from your facility's configuration + live weather from Ope
    - Notice **Committed plan capacity** increases by `500 kW` and **Available for new requests** decreases accordingly.
    - Try issuing a **Monthly Check / Invoice** (e.g., `1000 kWh` × `$0.15` shoulder rate = **`$150`**).
 5. Switch back to the **Consumer** account:
-   - Open **Facilities**: click **Mark as paid** on the pending monthly check (`$150`; no money is moved) and verify it shows `PAID` and sends a confirmation alert to the provider.
+   - Open **Notifications** or **Facilities**: click **Pay** on the monthly check (`$150.00`; no money is moved). Verify it shows `PAID` in Facilities and on the provider's page, the alert closes, and the provider gets a confirmation.
+   - As the provider's owner or manager, try **Edit**, **Resend** and **Void** on an unpaid check. The next check is sent automatically after the month ends.
    - Open **Optimization**: verify it tells you the **provider** controls shared supply and must run optimization for the connected facility.
 
 ### Test 4: Forecasting & Optimization
@@ -124,6 +134,7 @@ Calculated on the fly from your facility's configuration + live weather from Ope
 3. Go to **Optimization** (for a private-only facility, or from the Provider account for an approved facility):
    - Configure TOU rates (e.g., Off-peak `0.10`, Shoulder `0.18`, Peak `0.35`) and click **Run optimization**.
    - Verify the 24h schedule charges battery during off-peak / excess solar hours and discharges during peak hours, and test the **Technician → Submit work → Manager → Approve** workflow on a recommendation.
+   - For ready-made setups that trigger each kind of recommendation, follow [docs/optimization-demo-guide.md](docs/optimization-demo-guide.md).
 
 ### Test 5: Alerts, Reports & Support
 1. **Notifications** (`/notifications`): Create an alert, mark read, acknowledge, and resolve. Verify unread badge updates in real time.

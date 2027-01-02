@@ -8,6 +8,7 @@ import { hashPassword } from '../lib/passwords.js';
 import { prisma } from '../lib/prisma.js';
 import { createOpaqueToken, hashOpaqueToken } from '../lib/tokens.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
+import { recordAuditLog } from '../services/auditService.js';
 
 export const organizationRouter = Router();
 
@@ -38,6 +39,8 @@ const createWorkerSchema = z.object({
   role: z.enum(['MANAGER', 'ANALYST', 'TECHNICIAN', 'SUPPORT']),
   facilityIds: z.array(z.string().min(1)).max(30).optional().default([]),
 });
+
+const recordMember = (req, action, resourceId) => recordAuditLog({ organizationId: req.tenant.organizationId, userId: req.auth.userId, action, resourceType: 'User', resourceId, req });
 
 organizationRouter.use(requireAuth);
 
@@ -162,9 +165,14 @@ organizationRouter.post('/:organizationId/workers', requireCsrf, requireOrganiza
 
   const passwordHash = await hashPassword(data.password);
   const worker = await prisma.$transaction(async (tx) => {
-    let user = await tx.user.findUnique({ where: { email: data.email } });
-    const existingAccount = Boolean(user);
-    if (!user) {
+    let user = await tx.user.findUnique({ where: { email: data.email }, include: { _count: { select: { memberships: true } } } });
+    const existingAccount = Boolean(user?._count.memberships);
+    if (user && !existingAccount) {
+      // This person was removed from every organization, so the account starts again with the details typed here.
+      user = await tx.user.update({ where: { id: user.id }, data: { fullName: data.fullName, passwordHash } });
+      await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.passwordReset.deleteMany({ where: { userId: user.id } });
+    } else if (!user) {
       user = await tx.user.create({
         data: { email: data.email, fullName: data.fullName, passwordHash },
       });
@@ -196,11 +204,12 @@ organizationRouter.post('/:organizationId/workers', requireCsrf, requireOrganiza
       role: membership.role,
       createdAt: membership.createdAt,
       user: { id: user.id, email: user.email, fullName: user.fullName },
-      // The person keeps their own password; the one typed here was not applied.
+      // A member of another organization keeps their own password; the one typed here was not applied.
       existingAccount,
     };
   });
 
+  await recordMember(req, 'MEMBER_ADDED', worker.user.id);
   return success(res, { worker }, 201);
 }));
 
@@ -215,6 +224,7 @@ organizationRouter.patch('/:organizationId/members/:userId', requireCsrf, requir
     }
     return tx.membership.update({ where: { id: membership.id }, data: { role } });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  await recordMember(req, 'MEMBER_ROLE_CHANGED', req.params.userId);
   return success(res, { membership: updated });
 }));
 
@@ -230,6 +240,7 @@ organizationRouter.delete('/:organizationId/members/:userId', requireCsrf, requi
     await tx.facilityAssignment.deleteMany({ where: { userId: req.params.userId, facility: { organizationId: req.tenant.organizationId } } });
     await tx.membership.delete({ where: { id: membership.id } });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  await recordMember(req, 'MEMBER_REMOVED', req.params.userId);
   return success(res, { removed: true });
 }));
 

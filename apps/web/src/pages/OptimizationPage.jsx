@@ -73,6 +73,7 @@ export function OptimizationPage({ role, onNotify }) {
   const { t } = useLocale();
   const { facilityId: sharedFacilityId, setFacilityId: setSharedFacilityId } = useFacilitySelection();
   const canManage = role === 'owner' || role === 'manager';
+  const canRun = canManage || role === 'analyst';
   const isTechnician = role === 'technician';
 
   const [facilityId, setFacilityId] = useState(() => new globalThis.URLSearchParams(window.location.search).get('facilityId') || 'all');
@@ -117,7 +118,7 @@ export function OptimizationPage({ role, onNotify }) {
 
   useSocketEvents({
     'optimization:completed': (event) => {
-      onNotify?.(event.estimatedSavingsUsd == null ? 'Optimization completed.' : `Optimization completed: $${event.estimatedSavingsUsd}/day estimated savings.`);
+      onNotify?.(event.estimatedSavingsUsd == null ? 'Optimization completed.' : `Optimization completed: ${money(event.estimatedSavingsUsd)}/day estimated savings.`);
       loadOptimization();
     },
   });
@@ -168,7 +169,7 @@ export function OptimizationPage({ role, onNotify }) {
       });
       setSelectedRunId(res.run.id);
       setConfigOpen(false);
-      onNotify?.(`Optimization job queued (${res.queue.transport}).`);
+      onNotify?.('Optimization started.', 'info');
       await loadOptimization();
     } catch (cause) {
       setError(cause.message || 'Unable to queue optimization job.');
@@ -258,7 +259,7 @@ export function OptimizationPage({ role, onNotify }) {
                 options={runOptions}
               />
             )}
-            {canManage && (
+            {canRun && (
               <>
                 <Button variant="secondary" disabled={!hasOptimizableFacility || selectedFacility?.canOptimize === false} onClick={() => setConfigOpen(true)}>
                   Configure tariffs & constraints
@@ -294,7 +295,7 @@ export function OptimizationPage({ role, onNotify }) {
             icon="optimization"
             title="No optimization scenarios yet"
             description="A run needs at least 12 saved meter samples from the last 7 days or a completed hourly forecast. Samples are labelled with their source so modeled readings are not confused with physical meter readings."
-            action={canManage && hasOptimizableFacility && selectedFacility?.canOptimize !== false ? <Button variant="primary" onClick={() => setConfigOpen(true)}>Configure & run optimization</Button> : null}
+            action={canRun && hasOptimizableFacility && selectedFacility?.canOptimize !== false ? <Button variant="primary" onClick={() => setConfigOpen(true)}>Configure & run optimization</Button> : null}
           />
         </Card>
       ) : (
@@ -319,14 +320,14 @@ export function OptimizationPage({ role, onNotify }) {
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Scenario cost: baseline vs optimized</span>
               <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>
-                {activeRun.optimizedCostUsd == null ? '—' : `$${activeRun.optimizedCostUsd}`} <small style={{ fontSize: 13, fontWeight: 500, color: 'var(--muted)' }}>/ {activeRun.baselineCostUsd == null ? '—' : `$${activeRun.baselineCostUsd}`}</small>
+                {activeRun.optimizedCostUsd == null ? '—' : money(activeRun.optimizedCostUsd)} <small style={{ fontSize: 13, fontWeight: 500, color: 'var(--muted)' }}>/ {activeRun.baselineCostUsd == null ? '—' : `$${activeRun.baselineCostUsd}`}</small>
               </h2>
               <small style={{ color: 'var(--muted)' }}>24-hour estimate using this scenario's rates</small>
             </Card>
             <Card style={{ padding: 16 }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>Expected daily savings</span>
               <h2 style={{ margin: '6px 0 2px', fontSize: 22, color: '#15803d' }}>
-                {activeRun.estimatedSavingsUsd == null ? 'Unavailable' : `$${activeRun.estimatedSavingsUsd} (${activeRun.estimatedSavingsPct ?? 0}%)`}
+                {activeRun.estimatedSavingsUsd == null ? 'Unavailable' : `${money(activeRun.estimatedSavingsUsd)} (${activeRun.estimatedSavingsPct ?? 0}%)`}
               </h2>
               <small style={{ color: 'var(--muted)' }}>{activeRun.estimatedSavingsUsd == null ? 'Enter real tariff rates and generator cost to calculate money.' : 'Estimated difference, not a guaranteed bill saving'}</small>
             </Card>
@@ -463,6 +464,7 @@ export function OptimizationPage({ role, onNotify }) {
                       <strong style={{ fontSize: 14 }}>{rec.title}</strong>
                     </div>
                     <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{rec.rationale}</p>
+                    {rec.estimatedSavingsUsd > 0 && <strong style={{ fontSize: 13, color: 'var(--success, #15803d)' }}>{`Worth about ${money(rec.estimatedSavingsUsd)} a day`}</strong>}
                     <small style={{ color: 'var(--muted)' }}>
                       {rec.status === 'AWAITING_REVIEW'
                         ? 'A technician says this work is done. An owner or manager must inspect it before approving.'
@@ -470,6 +472,7 @@ export function OptimizationPage({ role, onNotify }) {
                           ? 'An owner or manager approved the completed work.'
                           : rec.status === 'NEEDS_WORK'
                             ? 'The manager asked for more work. See the review note and submit again when fixed.'
+                            : rec.category.startsWith('UPGRADE_') ? 'This is an investment idea. Compare its daily value with a supplier quote before deciding. Ideas are calculated one by one, so their values do not add up.'
                             : 'A technician should carry out this suggestion outside the website, then submit a short work summary. Running optimization never applies it.'}
                       {rec.workSummary ? ` Technician report: ${rec.workSummary}.` : ''}
                       {rec.reviewNote ? ` Manager note: ${rec.reviewNote}.` : ''} {rec.reviewedBy ? `Updated by ${rec.reviewedBy.fullName}.` : ''}

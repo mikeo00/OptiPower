@@ -12,7 +12,9 @@ import {
 } from '../components/ui/index.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
-import { useLatestLoad } from '../lib/live.js';
+import { useLatestLoad, useSocketEvents } from '../lib/live.js';
+import { INVOICE_TONE, money } from '../lib/format.js';
+import { PayInvoiceDialog } from '../components/PayInvoiceDialog.jsx';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
 const TYPE_OPTIONS = [
@@ -144,7 +146,6 @@ export function FacilitiesPage({ role, onNotify }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [payTarget, setPayTarget] = useState(null);
-  const [paying, setPaying] = useState(false);
   const [viewMode, setViewMode] = useState('cards');
 
   const [search, setSearch] = useState('');
@@ -163,7 +164,6 @@ export function FacilitiesPage({ role, onNotify }) {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [assignTarget, setAssignTarget] = useState(null);
   const [selectedAssignments, setSelectedAssignments] = useState({});
-  const [selectedMapFacility, setSelectedMapFacility] = useState(null);
 
   const beginFacilities = useLatestLoad();
   const loadFacilities = useCallback(async () => {
@@ -179,7 +179,6 @@ export function FacilitiesPage({ role, onNotify }) {
       const { facilities: found = [] } = await apiRequest(`/facilities?${params}`);
       if (!isCurrent()) return;
       setFacilities(found);
-      setSelectedMapFacility((prev) => found.find((item) => item.id === prev?.id) ?? found[0] ?? null);
     } catch (cause) {
       if (isCurrent()) setError(cause.message || 'Unable to load facilities.');
     } finally {
@@ -196,15 +195,20 @@ export function FacilitiesPage({ role, onNotify }) {
     return () => globalThis.clearTimeout(timer);
   }, [search]);
 
-  const loadInvoices = useCallback(() => apiRequest('/providers/my-invoices')
+  // Technicians and support do not handle payments, so the server does not send them the checks.
+  const canSeeInvoices = canManage || role === 'analyst';
+  const loadInvoices = useCallback(() => canSeeInvoices && apiRequest('/providers/my-invoices')
     .then((result) => setInvoices(result.invoices ?? []))
-    .catch((cause) => setError(cause.message || 'Unable to load provider checks.')), []);
+    .catch((cause) => setError(cause.message || 'Unable to load provider checks.')), [canSeeInvoices]);
 
   useEffect(() => {
     apiRequest('/facilities/members').then((result) => setMembers(result.members ?? [])).catch((cause) => setError(cause.message || 'Unable to load team members.'));
     apiRequest('/providers').then((result) => setProviders(result.providers ?? [])).catch((cause) => setError(cause.message || 'Unable to load providers.'));
     loadInvoices();
   }, [loadInvoices]);
+
+  const refresh = () => { loadFacilities(); loadInvoices(); };
+  useSocketEvents({ 'alert:created': refresh, 'alert:updated': refresh });
 
   function openCreateModal() {
     setError('');
@@ -301,21 +305,6 @@ export function FacilitiesPage({ role, onNotify }) {
       setError(cause.message || 'Unable to save facility.');
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function payInvoice() {
-    if (!payTarget || paying) return;
-    setPaying(true);
-    try {
-      await apiRequest(`/providers/invoices/${payTarget.id}/pay`, { method: 'PATCH' });
-      onNotify?.('Monthly check marked as paid.');
-    } catch (cause) {
-      setError(cause.message || 'Unable to pay monthly check.');
-    } finally {
-      setPayTarget(null);
-      setPaying(false);
-      await loadInvoices();
     }
   }
 
@@ -435,10 +424,6 @@ export function FacilitiesPage({ role, onNotify }) {
     },
   ];
 
-  const mappedFacilities = facilities.filter(
-    (f) => typeof f.latitude === 'number' && typeof f.longitude === 'number'
-  );
-
   return (
     <div className="facilities-page">
       <div className="dashboard-header">
@@ -462,13 +447,6 @@ export function FacilitiesPage({ role, onNotify }) {
               onClick={() => setViewMode('table')}
             >
               Table
-            </Button>
-            <Button
-              size="sm"
-              variant={viewMode === 'map' ? 'primary' : 'secondary'}
-              onClick={() => setViewMode('map')}
-            >
-              Map
             </Button>
           </div>
           {canManage && (
@@ -545,56 +523,6 @@ export function FacilitiesPage({ role, onNotify }) {
         </Card>
       ) : viewMode === 'table' ? (
         <DataTable columns={tableColumns} rows={facilities} />
-      ) : viewMode === 'map' ? (
-        <div className="facility-map-layout">
-          <Card className="facility-map-canvas">
-            <div className="facility-map-grid" />
-            {mappedFacilities.length === 0 ? (
-              <div className="empty-state">
-                <h3>No coordinates available</h3>
-                <p>Add latitude and longitude to facilities to plot them on the portfolio map.</p>
-              </div>
-            ) : (
-              mappedFacilities.map((fac) => {
-                const leftPct = Math.min(92, Math.max(8, ((fac.longitude + 180) / 360) * 100));
-                const topPct = Math.min(88, Math.max(12, ((90 - fac.latitude) / 180) * 100));
-                const active = selectedMapFacility?.id === fac.id;
-                return (
-                  <button
-                    key={fac.id}
-                    type="button"
-                    className={`facility-map-pin ${active ? 'facility-map-pin-active' : ''}`}
-                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                    onClick={() => setSelectedMapFacility(fac)}
-                  >
-                    <span className="facility-pin-dot" />
-                    <span className="facility-pin-label">{fac.name}</span>
-                  </button>
-                );
-              })
-            )}
-          </Card>
-          <Card className="facility-map-sidebar">
-            {selectedMapFacility ? (
-              <div className="facility-map-detail">
-                <Badge tone="green">{formatType(selectedMapFacility.facilityType)}</Badge>
-                <h3>{selectedMapFacility.name}</h3>
-                <p>{selectedMapFacility.address}</p>
-                <div className="facility-meta-list">
-                  <div><span>Latest recorded demand</span><strong>{selectedMapFacility.metrics?.currentConsumptionKw == null ? '—' : `${selectedMapFacility.metrics.currentConsumptionKw} kW`}</strong></div>
-                  <div><span>Area</span><strong>{Number(selectedMapFacility.buildingAreaSqm).toLocaleString()} m²</strong></div>
-                  <div><span>Efficiency</span><strong>Not rated</strong></div>
-                  <div><span>Coordinates</span><strong>{selectedMapFacility.latitude ?? '—'}, {selectedMapFacility.longitude ?? '—'}</strong></div>
-                </div>
-                <Link to={`/facilities/${selectedMapFacility.id}`}>
-                  <Button variant="primary" style={{ width: '100%' }}>Open facility dashboard</Button>
-                </Link>
-              </div>
-            ) : (
-              <p className="widget-kpi-sub">Select a pin on the map to inspect a facility.</p>
-            )}
-          </Card>
-        </div>
       ) : (
         <div className="facility-cards-grid">
           {facilities.map((fac) => (
@@ -656,18 +584,18 @@ export function FacilitiesPage({ role, onNotify }) {
               { key: 'fac', label: 'Facility', render: (inv) => inv.facility?.name ?? '—' },
               { key: 'month', label: 'Month', render: (inv) => inv.billingMonth },
               { key: 'kwh', label: 'Usage', render: (inv) => `${Number(inv.kwhUsed).toLocaleString()} kWh` },
-              { key: 'amt', label: 'Amount', render: (inv) => <strong>${inv.amountUsd}</strong> },
+              { key: 'amt', label: 'Amount', render: (inv) => <strong>{money(inv.amountUsd)}</strong> },
               {
                 key: 'status',
                 label: 'Status',
-                render: (inv) => <Badge tone={inv.status === 'PAID' ? 'success' : 'warning'}>{inv.status}</Badge>,
+                render: (inv) => <Badge tone={INVOICE_TONE[inv.status]}>{inv.status}</Badge>,
               },
               {
                 key: 'pay',
                 label: '',
                 render: (inv) =>
                   canManage && inv.status === 'PENDING' ? (
-                    <Button size="sm" variant="primary" onClick={() => setPayTarget(inv)}>Mark as paid</Button>
+                    <Button size="sm" variant="primary" onClick={() => setPayTarget(inv)}>Pay</Button>
                   ) : null,
               },
             ]}
@@ -892,13 +820,14 @@ export function FacilitiesPage({ role, onNotify }) {
         </form>
       </Modal>
 
-      <ConfirmDialog
-        open={Boolean(payTarget)}
-        title="Mark this check as paid?"
-        description={payTarget ? `$${payTarget.amountUsd} to ${payTarget.provider?.name ?? 'the provider'} for ${payTarget.facility?.name ?? 'this facility'} (${payTarget.billingMonth}). OptiPower records the payment but does not move any money.` : ''}
-        confirmLabel="Mark as paid"
+      <PayInvoiceDialog
+        invoice={payTarget && {
+          id: payTarget.id,
+          description: `${money(payTarget.amountUsd)} to ${payTarget.provider?.name ?? 'the provider'} for ${payTarget.facility?.name ?? 'this facility'} (${payTarget.billingMonth}).`,
+        }}
         onClose={() => setPayTarget(null)}
-        onConfirm={payInvoice}
+        onPaid={() => { onNotify?.('Monthly check paid.'); refresh(); }}
+        onError={(message) => { setError(message); loadInvoices(); }}
       />
 
       <ConfirmDialog

@@ -4,9 +4,10 @@ import { after, test } from 'node:test';
 import request from 'supertest';
 
 process.env.LOG_LEVEL = 'silent';
-const [{ app }, { prisma }] = await Promise.all([
+const [{ app }, { prisma }, { issueMonthlyInvoices }] = await Promise.all([
   import('../src/app.js'),
   import('../src/lib/prisma.js'),
+  import('../src/services/billing.js'),
 ]);
 
 const marker = `sync-${randomUUID()}`;
@@ -14,6 +15,8 @@ const ownerEmail = `${marker}-owner@example.test`;
 const managerEmail = `${marker}-manager@example.test`;
 const techEmail = `${marker}-tech@example.test`;
 const providerEmail = `${marker}-provider@example.test`;
+const analystEmail = `${marker}-analyst@example.test`;
+const supportEmail = `${marker}-support@example.test`;
 const password = 'safe test password 2026';
 
 function cookieValue(response, name) {
@@ -183,9 +186,40 @@ test('direct worker creation by Owner/Manager, Hospital/Hotel zone load calculat
     const badMonth = await provider.post('/api/v1/providers/invoices').set('X-CSRF-Token', csrfProv)
       .send({ facilityId: facility.id, billingMonth: '2026-13', kwhUsed: 100 });
     assert.equal(badMonth.status, 400);
+    // The customer's alert offers payment instead of "resolve", and follows every change to the check.
+    const billAlerts = async () => (await owner.get('/api/v1/alerts?category=BILLING')).body.data.alerts.filter((alert) => alert.metadata?.invoiceId && alert.status !== 'RESOLVED');
+    const change = (method, path, body) => provider[method](`/api/v1/providers/invoices/${path}`).set('X-CSRF-Token', csrfProv).send(body);
+    const [bill] = await billAlerts();
+    assert.equal(bill.metadata.invoiceId, invoiceId);
+    assert.equal((await owner.patch(`/api/v1/alerts/${bill.id}/resolve`).set('X-CSRF-Token', csrfOwner)).body.error.code, 'PAYMENT_REQUIRED');
+    assert.equal((await change('patch', invoiceId, { kwhUsed: 120, amountUsd: 21.5 })).body.data.invoice.amountUsd, 21.5);
+    assert.equal((await change('post', `${invoiceId}/resend`)).status, 200);
+    assert.deepEqual((await billAlerts()).map((alert) => [alert.severity, /\$21\.5/.test(alert.message)]), [['WARNING', true]]);
+    assert.equal((await owner.post(`/api/v1/providers/invoices/${invoiceId}/void`).set('X-CSRF-Token', csrfOwner)).status, 404, 'a customer cannot cancel a check');
+    assert.equal((await owner.get(`/api/v1/facilities/${facility.id}`)).body.data.dashboard.alerts[0].invoiceId, invoiceId);
+
     const pay = () => owner.patch(`/api/v1/providers/invoices/${invoiceId}/pay`).set('X-CSRF-Token', csrfOwner);
     const payments = await Promise.all([pay(), pay()]);
     assert.deepEqual(payments.map((payment) => payment.status).sort(), [200, 409]);
+    assert.deepEqual(await billAlerts(), []);
+    assert.equal((await change('patch', invoiceId, { kwhUsed: 1, amountUsd: 1 })).status, 409, 'a paid check keeps its amount');
+
+    // A voided check can be replaced. The month that ended is billed automatically, once.
+    await prisma.energyMeasurement.createMany({ data: [10, 20].map((day) => ({
+      organizationId: facility.organizationId, facilityId: facility.id, dataSource: 'MODELLED', consumptionKwh: 60, powerDemandKw: 360, providerSupplyKw: 360, purchasedKw: 360, sourceBreakdownComplete: true, recordedAt: new Date(Date.UTC(2099, 0, day, 10)),
+    })) });
+    const billMonth = (now) => issueMonthlyInvoices({ now: new Date(now), providerIds: [providerOrgId] });
+    assert.equal(await billMonth('2099-01-31T20:00:00Z'), 0, 'the month is not over');
+    assert.equal(await billMonth('2099-02-01T12:00:00Z'), 1);
+    assert.equal(await billMonth('2099-02-01T13:00:00Z'), 0);
+    const automatic = await prisma.providerInvoice.findFirst({ where: { facilityId: facility.id, billingMonth: '2099-01' } });
+    assert.equal(automatic.kwhUsed, 120);
+    assert.equal((await change('post', `${automatic.id}/void`)).body.data.invoice.status, 'VOID');
+    assert.equal(await billMonth('2099-02-02T12:00:00Z'), 0, 'a voided check is not sent again by itself');
+    const replacement = await provider.post('/api/v1/providers/invoices').set('X-CSRF-Token', csrfProv).send({ facilityId: facility.id, billingMonth: '2099-01', kwhUsed: 90 });
+    assert.equal(replacement.status, 201);
+    assert.equal((await change('post', `${replacement.body.data.invoice.id}/void`)).status, 200);
+    await prisma.energyMeasurement.deleteMany({ where: { facilityId: facility.id } });
 
     // A plan that a facility is using cannot be deleted.
     const planDelete = await provider.delete(`/api/v1/providers/tariffs/${planId}`).set('X-CSRF-Token', csrfProv);
@@ -307,11 +341,57 @@ test('direct worker creation by Owner/Manager, Hospital/Hotel zone load calculat
       });
     assert.equal(mgrCreateTech.status, 201);
     assert.equal(mgrCreateTech.body.data.worker.role, 'TECHNICIAN');
+
+    // Each worker role can do something the other two cannot.
+    const addWorker = (email, role, workerPassword = password) => owner.post(`/api/v1/organizations/${consumerOrgId}/workers`).set('X-CSRF-Token', csrfOwner)
+      .send({ fullName: `New ${role}`, email, password: workerPassword, role });
+    const signIn = (email, workerPassword = password) => request.agent(app).post('/api/v1/auth/login').send({ email, password: workerPassword });
+    assert.equal((await addWorker(analystEmail, 'ANALYST')).status, 201);
+    assert.equal((await addWorker(supportEmail, 'SUPPORT')).status, 201);
+    const workers = {};
+    for (const [role, email] of [['analyst', analystEmail], ['technician', techEmail], ['support', supportEmail]]) {
+      const agent = request.agent(app);
+      const signedIn = await agent.post('/api/v1/auth/login').send({ email, password });
+      workers[role] = (method, path, body = {}) => agent[method](`/api/v1/${path}`).set('X-CSRF-Token', cookieValue(signedIn, 'op_csrf')).send(body);
+    }
+    const allowed = async (method, path, body) => {
+      const roles = [];
+      for (const [role, call] of Object.entries(workers)) if ((await call(method, path, body)).status !== 403) roles.push(role);
+      return roles;
+    };
+    assert.deepEqual(await allowed('post', 'optimization/run'), ['analyst']);
+    assert.deepEqual(await allowed('post', 'forecasting/run'), ['analyst']);
+    assert.deepEqual(await allowed('patch', `assets/${asset.id}`), ['technician']);
+    assert.deepEqual(await allowed('put', `assets/diagrams/${facility.id}`), ['technician']);
+    assert.deepEqual(await allowed('patch', `alerts/${alertId}/resolve`), ['technician']);
+    assert.deepEqual(await allowed('get', 'audit-logs'), ['support']);
+
+    // Someone removed from their last organization cannot sign in, and can be added again with a new password.
+    const { user: removedUser } = (await owner.get(`/api/v1/organizations/${consumerOrgId}/members`)).body.data.members.find((member) => member.user.email === analystEmail);
+    assert.equal((await owner.delete(`/api/v1/organizations/${consumerOrgId}/members/${removedUser.id}`).set('X-CSRF-Token', csrfOwner)).status, 200);
+    assert.equal((await signIn(analystEmail)).body.error.code, 'INVALID_CREDENTIALS');
+    const addedAgain = await addWorker(analystEmail, 'ANALYST', 'a different password 2027');
+    assert.equal(addedAgain.status, 201);
+    assert.equal(addedAgain.body.data.worker.existingAccount, false);
+    assert.equal((await signIn(analystEmail)).status, 401);
+    assert.equal((await signIn(analystEmail, 'a different password 2027')).status, 200);
+    // A member of another organization keeps their own password.
+    const shared = await provider.post(`/api/v1/organizations/${providerOrgId}/workers`).set('X-CSRF-Token', csrfProv)
+      .send({ fullName: 'Taken over', email: analystEmail, password: 'password chosen by a stranger', role: 'ANALYST' });
+    assert.equal(shared.body.data.worker.existingAccount, true);
+    assert.equal((await signIn(analystEmail, 'password chosen by a stranger')).status, 401);
+    // A removed person can also register again with their own password, but nobody else can use the address.
+    const { user: supportUser } = (await owner.get(`/api/v1/organizations/${consumerOrgId}/members`)).body.data.members.find((member) => member.user.email === supportEmail);
+    await owner.delete(`/api/v1/organizations/${consumerOrgId}/members/${supportUser.id}`).set('X-CSRF-Token', csrfOwner);
+    const registerAgain = (workerPassword) => request.agent(app).post('/api/v1/auth/register').send({ fullName: 'Back Again', email: supportEmail, password: workerPassword, organizationName: `${marker} own` });
+    assert.equal((await registerAgain('guessing the password')).status, 409);
+    assert.equal((await registerAgain(password)).status, 201);
   } finally {
     if (consumerOrgId) await prisma.organization.deleteMany({ where: { id: consumerOrgId } });
     if (providerOrgId) await prisma.organization.deleteMany({ where: { id: providerOrgId } });
+    await prisma.organization.deleteMany({ where: { name: `${marker} own` } });
     await prisma.user.deleteMany({
-      where: { email: { in: [ownerEmail, managerEmail, techEmail, providerEmail] } },
+      where: { email: { in: [ownerEmail, managerEmail, techEmail, providerEmail, analystEmail, supportEmail] } },
     });
   }
 });

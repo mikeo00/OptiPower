@@ -7,4 +7,6 @@ export function formatTime(value, timeZone, withDate = false) {
   catch { return new Date(value).toLocaleString('en-GB', options); }
 }
 
-export const money = (value) => value == null ? 'N/A' : `$${Number(value).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+export const money = (value) => value == null ? 'N/A' : `$${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export const INVOICE_TONE = { PAID: 'success', PENDING: 'warning', VOID: 'neutral' };

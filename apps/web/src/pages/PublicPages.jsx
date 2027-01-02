@@ -2,20 +2,21 @@ import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { ApiError, apiRequest } from '../lib/api.js';
+import { LanguageButton } from '../components/LanguageButton.jsx';
 import { LogoMark } from '../components/LogoMark.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { Badge, Button, Card, Select, TextInput } from '../components/ui/index.jsx';
 
 const NAV_LINKS = [
-  { to: '/home#product', label: 'Product' },
-  { to: '/home#solutions', label: 'Solutions' },
-  { to: '/home#features', label: 'Features' },
+  { to: '/#product', label: 'Product' },
+  { to: '/#solutions', label: 'Solutions' },
+  { to: '/#features', label: 'Features' },
   { to: '/about', label: 'About' },
 ];
 
 const FOOTER_LINKS = [
-  { title: 'Product', links: [['/home#product', 'Platform'], ['/home#features', 'Features'], ['/home#how-it-works', 'How It Works'], ['/home#analytics', 'Analytics']] },
-  { title: 'Solutions', links: ['Factories', 'Hotels', 'Hospitals', 'Commercial buildings'].map((label) => ['/home#solutions', label]) },
+  { title: 'Product', links: [['/#product', 'Platform'], ['/#features', 'Features'], ['/#how-it-works', 'How It Works'], ['/#analytics', 'Analytics']] },
+  { title: 'Solutions', links: ['Factories', 'Hotels', 'Hospitals', 'Commercial buildings'].map((label) => ['/#solutions', label]) },
   { title: 'Company', links: [['/about', 'About'], ['/contact', 'Contact'], ['/privacy', 'Privacy']] },
 ];
 
@@ -26,21 +27,21 @@ export function PublicLayout({ children }) {
   const closeMenu = () => setMobileOpen(false);
   const links = NAV_LINKS.map(({ to, label }) => <Link key={label} to={to} className="pub-nav-link" aria-current={pathname === to ? 'page' : undefined} onClick={closeMenu}>{label}</Link>);
   const actions = session
-    ? <Link to="/" className="button button-primary">Open Workspace</Link>
+    ? <Link to="/overview" className="button button-primary">Open Workspace</Link>
     : <><Link to="/login" className="button button-plain">Sign In</Link><Link to="/register" className="button button-primary">Get Started</Link></>;
 
   return (
     <div className="pub-shell">
       <header className="pub-nav-wrap on-navy">
         <div className="pub-nav">
-          <Link className="pub-logo" to="/home" onClick={closeMenu}><LogoMark /> OptiPower</Link>
+          <Link className="pub-logo" to="/" onClick={closeMenu}><LogoMark /> OptiPower</Link>
           <nav className="pub-nav-links" aria-label="Primary navigation">{links}</nav>
-          <div className="pub-nav-actions">{actions}</div>
+          <div className="pub-nav-actions"><LanguageButton />{actions}</div>
           <button type="button" className="pub-mobile-toggle" aria-label={mobileOpen ? 'Close menu' : 'Open menu'} aria-expanded={mobileOpen} onClick={() => setMobileOpen((open) => !open)}>
             <Icon name={mobileOpen ? 'close' : 'menu'} size={22} />
           </button>
         </div>
-        {mobileOpen && <nav className="pub-mobile-menu" aria-label="Primary navigation">{links}<div>{actions}</div></nav>}
+        {mobileOpen && <nav className="pub-mobile-menu" aria-label="Primary navigation">{links}<div><LanguageButton />{actions}</div></nav>}
       </header>
 
       <main className="pub-main">{children}</main>
@@ -48,7 +49,7 @@ export function PublicLayout({ children }) {
       <footer className="pub-footer on-navy">
         <div className="pub-container">
           <div className="pub-footer-brand">
-            <Link className="pub-logo" to="/home"><LogoMark /> OptiPower</Link>
+            <Link className="pub-logo" to="/"><LogoMark /> OptiPower</Link>
             <p>Energy management for factories, hotels, hospitals and commercial buildings.</p>
           </div>
           {FOOTER_LINKS.map(({ title, links: items }) => (

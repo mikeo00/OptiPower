@@ -31,6 +31,7 @@ import {
 import { Badge, Button, Card, Select } from '../components/ui/index.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { apiRequest } from '../lib/api.js';
+import { money } from '../lib/format.js';
 import { useFacilitySelection } from '../lib/FacilityContext.jsx';
 import { useLatestLoad } from '../lib/live.js';
 
@@ -259,7 +260,7 @@ export function OverviewPage({ onNotify }) {
         return (
           <div className="widget-kpi">
             <div className="widget-kpi-value">
-              {kpis.energyCostUsd == null ? '—' : `$${kpis.energyCostUsd.toLocaleString()}`}
+              {kpis.energyCostUsd == null ? '—' : money(kpis.energyCostUsd)}
             </div>
               <span className="widget-kpi-sub">{overview.meterDataAvailable ? 'Measured kWh × configured tariff' : 'Estimated from modeled kWh and configured tariff'}</span>
           </div>

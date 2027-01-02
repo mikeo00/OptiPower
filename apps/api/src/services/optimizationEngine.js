@@ -1,12 +1,30 @@
 import { prisma } from '../lib/prisma.js';
 import { captureException } from '../lib/errorTracker.js';
+import { createAlertOnce } from './alertService.js';
 import { broadcastOrgEvent } from '../lib/realtime.js';
-import { activeAssets, activeGenerators, facilityServiceLimitKw, fuelLevelLitres, totalCapacityKw } from './facilityEstimateService.js';
+import { GENERATOR_TYPES, activeAssets, activeGenerators, facilityServiceLimitKw, fuelLevelLitres, totalCapacityKw } from './facilityEstimateService.js';
 import { loadProviderShares, scaleProviderAssets } from './providerAllocation.js';
+import { TYPICAL_SUN, upgradeAdvice } from './upgradeAdvice.js';
 import { isHourInPeak, localParts, timeOfUseRate } from './tariffs.js';
 
 function round2(value) {
   return Math.round(value * 100) / 100;
+}
+
+/** True when the battery can keep the grid at or below levelKw in every hour of the day. */
+export function batteryHoldsPeak(levelKw, netDemand, battery, chargeRoomKw) {
+  let energyKwh = battery.startKwh;
+  for (let hour = 0; hour < 24; hour += 1) {
+    const neededKw = netDemand[hour] - levelKw;
+    if (neededKw > 0) {
+      if (neededKw > battery.dischargeKw || neededKw > (energyKwh - battery.minKwh) * 0.9) return false;
+      energyKwh -= neededKw / 0.9;
+    } else {
+      const chargeKw = Math.min(battery.chargeKw, Math.max(0, chargeRoomKw(hour, levelKw)));
+      energyKwh = Math.max(energyKwh, Math.min(battery.maxKwh, energyKwh + chargeKw * 0.9));
+    }
+  }
+  return true;
 }
 
 export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
@@ -47,12 +65,13 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
     const tariffRatesKnown = [inputs.offPeakRate, inputs.shoulderRate, inputs.peakRate]
       .every((rate) => Number.isFinite(Number(rate)) && Number(rate) > 0);
     const isProviderRun = run.inputs.optimizerActorKind === 'PROVIDER';
+    const facilityAssets = (run.inputs.includeSimulatedData && run.inputs.simulatedAssets) || run.facility.energyAssets;
     // A provider plans its share together with the customer's own assets, because the customer uses those first.
     const actorAssets = isProviderRun
       ? scaleProviderAssets(run.facility.provider?.supplyAssets, (await loadProviderShares([run.facility.providerId])).get(run.facilityId))
-      : run.facility.energyAssets;
+      : facilityAssets;
     // A customer battery without capacity or charge details must not block the provider's own battery model.
-    const customerAssets = !isProviderRun ? [] : run.facility.energyAssets.filter((asset) =>
+    const customerAssets = !isProviderRun ? [] : facilityAssets.filter((asset) =>
       asset.assetType !== 'BATTERY_STORAGE' || (Number(asset.metadata?.energyCapacityKwh) > 0 && asset.batteryChargePct != null));
     const assets = [...actorAssets, ...customerAssets];
     // The provider's plan does not limit the customer's own grid connection.
@@ -125,7 +144,10 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
         organizationId: run.facility.organizationId,
         facilityId: run.facilityId,
         dataSource: run.inputs.includeSimulatedData ? 'SIMULATED' : { not: 'SIMULATED' },
-        recordedAt: { gte: new Date(Date.now() - 7 * 86400000) },
+        // Earlier simulations may have used other assets, so a test reads only its own intervals.
+        ...(run.inputs.includeSimulatedData && run.inputs.simulatedMeasurementIds
+          ? { id: { in: run.inputs.simulatedMeasurementIds } }
+          : { recordedAt: { gte: new Date(Date.now() - 7 * 86400000) } }),
       },
       orderBy: { recordedAt: 'desc' },
       take: 1008,
@@ -142,13 +164,22 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
     const measuredAverageDemand = recentMeasurements.length
       ? recentMeasurements.reduce((sum, item) => sum + Number(item.powerDemandKw || 0) + Number(item.unservedKw || 0), 0) / recentMeasurements.length
       : 0;
+    // An hour without readings is not an hour without sun. Fill it with a typical day, scaled to the hours that were read.
+    const sunHours = TYPICAL_SUN.flatMap((sun, hour) => (sun > 0 ? [hour] : []));
+    const readSunHours = sunHours.filter((hour) => hourlySamples.get(hour)?.count);
+    const solarReadingsComplete = readSunHours.length === sunHours.length;
+    const typicalRead = readSunHours.reduce((sum, hour) => sum + TYPICAL_SUN[hour], 0);
+    const measuredRead = readSunHours.reduce((sum, hour) => sum + hourlySamples.get(hour).solar / hourlySamples.get(hour).count, 0);
+    const solarScaleKw = typicalRead > 0 ? Math.min(solarCapacityKw, measuredRead / typicalRead) : 0;
     const hourlySolar = Array.from({ length: 24 }, (_, hour) => {
       const sample = hourlySamples.get(hour);
-      return sample?.count ? round2(sample.solar / sample.count) : 0;
+      return round2(sample?.count ? sample.solar / sample.count : TYPICAL_SUN[hour] * solarScaleKw);
     });
+    // Past readings still show the output of panels that are switched off now.
+    const isOff = (type) => assets.some((asset) => asset.assetType === type) && !activeAssets(assets, type).length;
     const solarForHour = (hour) => solarCapacityKw > 0
       ? Math.min(solarCapacityKw, hourlySolar[hour])
-      : hourlySolar[hour];
+      : isOff('SOLAR_PANELS') ? 0 : hourlySolar[hour];
     if ((latestForecast?.points?.length ?? 0) < 12 && recentMeasurements.length < 12) {
       const sourceLabel = run.inputs.includeSimulatedData ? 'simulated' : 'measured';
       throw new Error(`Insufficient ${sourceLabel} history: scenario analysis requires at least 12 readings in the last 7 days; found ${recentMeasurements.length}.`);
@@ -185,21 +216,45 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       throw new Error('Insufficient measured history to build a demand profile.');
     }
 
+    const netDemand = hourlyDemand.map((demand, hour) => Math.max(0, demand - solarForHour(hour)));
     const avgDemandKw = hourlyDemand.reduce((s, d) => s + d, 0) / 24;
-    const peakTargetKw = !gridAssets.length
+    const arbitrageProfitable = tariffRatesKnown && inputs.peakRate > inputs.offPeakRate / 0.81;
+    let peakTargetKw = !gridAssets.length
       ? 0
-      :
-      run.objective === 'PEAK_SHAVING'
+      : run.objective === 'PEAK_SHAVING'
         ? Math.min(gridImportLimitKw, avgDemandKw * 1.05)
         : run.objective === 'BALANCED'
           ? Math.min(gridImportLimitKw, avgDemandKw * 1.15)
           : gridImportLimitKw;
+    // The battery covers what is above this level. Null means the objective has no level to hold.
+    let dischargeLevelKw = null;
+    if (['PEAK_SHAVING', 'BALANCED'].includes(run.objective) && gridAssets.length) {
+      // A level the battery cannot hold empties it before the last peak hour, so use the lowest level it can hold.
+      const balanced = run.objective === 'BALANCED';
+      const heldDemand = balanced ? netDemand.map((kw, hour) => (isHourInPeak(hour, inputs.peakStartHour, inputs.peakEndHour) ? kw : 0)) : netDemand;
+      const highestKw = Math.min(gridImportLimitKw, Math.max(...heldDemand));
+      const battery = {
+        startKwh: initialSocPct / 100 * batteryEnergyKwh,
+        minKwh: inputs.minBatterySocPct / 100 * batteryEnergyKwh,
+        maxKwh: inputs.maxBatterySocPct / 100 * batteryEnergyKwh,
+        chargeKw: batteryPowerKw,
+        dischargeKw: batteryDischargeLimitKw,
+      };
+      const chargeRoomKw = (hour, levelKw) => Math.max(
+        solarForHour(hour) - hourlyDemand[hour],
+        arbitrageProfitable && timeOfUseRate(hour, inputs) <= inputs.offPeakRate * 1.1 ? (balanced ? peakTargetKw : levelKw) - netDemand[hour] : 0
+      );
+      dischargeLevelKw = balanced ? 0 : peakTargetKw;
+      while (dischargeLevelKw < highestKw && !batteryHoldsPeak(dischargeLevelKw, heldDemand, battery, chargeRoomKw)) {
+        dischargeLevelKw = Math.min(highestKw, dischargeLevelKw + Math.max(0.5, highestKw / 200));
+      }
+      if (!balanced) peakTargetKw = dischargeLevelKw;
+    }
 
     // Estimate peak-hour net load so off-peak charging only buys energy it can discharge at higher rates
     let plannedPeakDischargeKwh = 0;
     for (let h = 0; h < 24; h += 1) {
-      const solarH = solarForHour(h);
-      const netH = Math.max(0, hourlyDemand[h] - solarH);
+      const netH = netDemand[h];
       const highPriceHour = tariffRatesKnown && timeOfUseRate(h, inputs) > inputs.offPeakRate * 1.1;
       if (
         (run.objective === 'MINIMIZE_COST' && highPriceHour) ||
@@ -268,7 +323,6 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       const hourPeakTargetKw = Math.min(peakTargetKw, hourGridCapKw);
       const gridAndGenCapKw = hourGridCapKw + generatorCapKw(limitAfter(leftAfterSolarKw, hourGridCapKw, customerGridKw));
       const wouldHaveUnserved = netDemandBeforeDispatch > gridAndGenCapKw + 0.01;
-      const arbitrageProfitable = tariffRatesKnown && inputs.peakRate > inputs.offPeakRate / 0.81;
       const wantsDischarge = wouldHaveUnserved || (
         run.objective === 'MAXIMIZE_RENEWABLES'
           ? netDemandBeforeDispatch > 0
@@ -302,8 +356,10 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
         );
         batteryActionKw = round2(Math.max(0, maxChargePossible));
       } else if (wantsDischarge && currentEnergyKwh > minEnergyKwh && netDemandBeforeDispatch > 0) {
-        const neededKw =
-          netDemandBeforeDispatch > hourPeakTargetKw
+        const holdsLevel = dischargeLevelKw != null && (isPeak || run.objective === 'PEAK_SHAVING');
+        const neededKw = holdsLevel
+          ? Math.max(0, netDemandBeforeDispatch - Math.min(dischargeLevelKw, hourGridCapKw))
+          : netDemandBeforeDispatch > hourPeakTargetKw
             ? Math.max(netDemandBeforeDispatch - hourPeakTargetKw, netDemandBeforeDispatch * 0.45)
             : netDemandBeforeDispatch * 0.65;
         const maxDischargePossible = Math.max(0, Math.min(
@@ -424,6 +480,36 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       peakImpactKw: 0,
     });
 
+    const batterySavingsUsd = round2(Math.max(0, (estimatedSavingsUsd ?? 0) - generatorSavingsUsd));
+    if (batteryDischarged && batterySavingsUsd >= 0.5) recommendationCandidates.push({
+      organizationId: run.organizationId,
+      optimizationRunId: run.id,
+      category: 'BATTERY_ARBITRAGE',
+      title: 'Charge the battery in cheap or sunny hours and use it in expensive hours',
+      rationale: 'The battery plan lowers the daily energy cost at the entered prices. A technician should set the charging and discharging hours from the battery chart after checking the inverter limits.',
+      estimatedSavingsUsd: batterySavingsUsd,
+      peakImpactKw: 0,
+    });
+    // A provider only sees its share for one customer, so its equipment cannot be sized from this run.
+    if (!isProviderRun) {
+      recommendationCandidates.push(...upgradeAdvice(schedule, {
+        solarCapacityKw,
+        solarReadingsComplete,
+        buildingAreaSqm: run.facility.buildingAreaSqm,
+        batteryEnergyKwh,
+        batteryPowerKw: installedBatteryPowerKw,
+        gridImportLimitKw: gridAssets.length ? gridImportLimitKw : 0,
+        minBatterySocPct: inputs.minBatterySocPct,
+        offPeakRate: tariffRatesKnown ? Number(inputs.offPeakRate) : 0,
+        peakRate: tariffRatesKnown ? Number(inputs.peakRate) : 0,
+        allowGenerator: inputs.allowGenerator,
+        generators,
+        idleGenerators: assets.filter((asset) => GENERATOR_TYPES.includes(asset.assetType) && !generators.includes(asset)),
+        solarOff: isOff('SOLAR_PANELS'),
+        batteryOff: isOff('BATTERY_STORAGE') || (batteries.length > 0 && !batteryModelComplete),
+      }).map((item) => ({ organizationId: run.organizationId, optimizationRunId: run.id, ...item })));
+    }
+
     // Maintenance advice covers only the equipment of the organization that ran the scenario.
     for (const asset of actorAssets) {
       const metadata = asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {};
@@ -481,7 +567,7 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
 
     await prisma.$transaction([
       prisma.optimizationRecommendation.deleteMany({ where: { optimizationRunId: run.id } }),
-      prisma.optimizationRecommendation.createMany({ data: recommendations }),
+      prisma.optimizationRecommendation.createMany({ data: recommendations.map((item, index) => ({ ...item, createdAt: new Date(Date.now() + index) })) }),
       prisma.optimizationRun.update({
         where: { id: run.id },
         data: {
@@ -540,6 +626,17 @@ export async function executeOptimizationRun(optimizationRunId, { app } = {}) {
       },
     });
 
+    if (recommendations.length && !run.inputs.includeSimulatedData) {
+      await createAlertOnce({
+        organizationId: run.organizationId,
+        facilityId: run.facilityId,
+        category: 'OPTIMIZATION_RECOMMENDATION',
+        severity: 'INFO',
+        title: 'New optimization recommendations',
+        message: `Recommendations for ${run.facility.name} are waiting on the Optimization page.`,
+        app,
+      });
+    }
     broadcastOrgEvent(app, run.organizationId, 'optimization:completed', {
       id: run.id,
       facilityId: run.facilityId,

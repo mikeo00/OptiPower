@@ -74,8 +74,14 @@ export function broadcastMeasurement(app, organizationId, measurement) {
   }
 }
 
+let relay = null;
+/** The worker has no browser connections, so it passes its events to the API. */
+export function relayOrgEvents(publish) {
+  relay = publish;
+}
+
 export function broadcastOrgEvent(app, organizationId, eventName, payload) {
   const io = app?.get?.('io');
-  if (!io) return;
-  io.to(`org:${organizationId}`).emit(eventName, payload);
+  if (io) io.to(`org:${organizationId}`).emit(eventName, payload);
+  else relay?.({ organizationId, eventName, payload });
 }

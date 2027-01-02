@@ -6,6 +6,7 @@ import { buildReportPdfBuffer } from '../lib/pdfExport.js';
 import { prisma } from '../lib/prisma.js';
 import { facilityScope, requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { nextReportRunAt, reportPeriodStart } from '../services/reportSchedule.js';
+import { SUMMARY_LABELS } from '../services/reportService.js';
 
 export const reportsRouter = Router();
 
@@ -112,7 +113,7 @@ reportsRouter.post(
         organizationId: req.tenant.organizationId,
         facilityId,
         requestedById: req.auth.userId,
-        title: parsed.data.title || `${parsed.data.reportType.replace(/_/g, ' ')} Report`,
+        title: parsed.data.title || `${parsed.data.reportType.split('_').map((word) => word[0] + word.slice(1).toLowerCase()).join(' ')} Report`,
         reportType: parsed.data.reportType,
         status: 'QUEUED',
         startDate,
@@ -150,11 +151,10 @@ reportsRouter.get(
 
     const rows = Array.isArray(report.rows) ? report.rows : [];
     const columns = rows.length ? Object.keys(rows[0]) : [];
-    const summaryLines = Object.entries(report.summary ?? {}).map(([k, v]) => `${k}: ${v}`);
     const pdfBuffer = buildReportPdfBuffer({
-      title: `OptiPower - ${report.title}`,
+      title: report.title,
       subtitle: `Scope: ${report.facility?.name ?? 'All facilities'} | Period: ${report.startDate.toISOString().slice(0, 10)} to ${report.endDate.toISOString().slice(0, 10)}`,
-      summaryLines,
+      summary: Object.entries(report.summary ?? {}).map(([key, value]) => [SUMMARY_LABELS[key] ?? key, value]),
       columns,
       rows,
     });

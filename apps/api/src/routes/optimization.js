@@ -6,6 +6,7 @@ import { prisma } from '../lib/prisma.js';
 import { facilityScope, requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { env } from '../config/env.js';
+import { simulatedAssetsSchema } from './assets.js';
 
 export const optimizationRouter = Router();
 
@@ -30,6 +31,9 @@ const runOptimizationSchema = z
     generatorCostPerKwh: z.coerce.number().min(0.01).max(5).optional(),
     generatorMaxKw: z.coerce.number().nonnegative().max(50_000).optional(),
     includeSimulatedData: z.boolean().optional().default(false),
+    // Used only together with includeSimulatedData.
+    simulatedAssets: simulatedAssetsSchema.optional(),
+    simulatedMeasurementIds: z.array(z.string().min(1)).max(96).optional(),
   })
   .refine((data) => data.minBatterySocPct < data.maxBatterySocPct, {
     message: 'Minimum battery SoC must be less than maximum battery SoC',
@@ -159,7 +163,8 @@ optimizationRouter.get(
         (String(run.assumptions?.demandSource || '').startsWith('LATEST_FORECAST') && ['BASELINE', 'MODEL'].includes(run.assumptions?.forecastOrigin))
       )).slice(0, 20).map((run) => {
         const providerAssets = run.inputs?.optimizerActorKind === 'PROVIDER' ? run.facility.provider?.supplyAssets : null;
-        const assets = [...run.facility.energyAssets, ...(Array.isArray(providerAssets) ? providerAssets : [])];
+        const facilityAssets = (run.inputs?.includeSimulatedData && run.inputs.simulatedAssets) || run.facility.energyAssets;
+        const assets = [...facilityAssets, ...(Array.isArray(providerAssets) ? providerAssets : [])];
         const types = new Set(assets.filter((asset) => !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status)).map((asset) => asset.assetType));
         const hasBattery = assets.some((asset) =>
           asset.assetType === 'BATTERY_STORAGE' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) &&
@@ -223,7 +228,7 @@ optimizationRouter.get(
 optimizationRouter.post(
   '/run',
   requireCsrf,
-  requireRole('OWNER', 'MANAGER'),
+  requireRole('OWNER', 'MANAGER', 'ANALYST'),
   asyncHandler(async (req, res) => {
     const parsed = runOptimizationSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -248,10 +253,11 @@ optimizationRouter.post(
     });
     if (!facility) throw httpError(404, 'FACILITY_NOT_FOUND', 'Facility not found');
 
+    const facilityAssets = (parsed.data.includeSimulatedData && parsed.data.simulatedAssets) || facility.energyAssets;
     const availability = optimizationAvailability({
       isProvider,
       providerAssets: isProvider && Array.isArray(facility.provider?.supplyAssets) ? facility.provider.supplyAssets : [],
-      localAssets: facility.energyAssets.filter((asset) => !['OFFLINE', 'FAULT'].includes(asset.status)),
+      localAssets: facilityAssets.filter((asset) => !['OFFLINE', 'FAULT'].includes(asset.status)),
       providerConnectionStatus: facility.providerConnectionStatus,
     });
     if (!availability.canOptimize) throw httpError(409, 'OPTIMIZATION_ASSETS_REQUIRED', availability.optimizationReason);

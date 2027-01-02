@@ -9,6 +9,8 @@ export const QUEUES = {
   REPORTS: 'optipower.reports',
 };
 
+const EVENTS = 'optipower.events';
+
 const localHandlers = new Map();
 let connectionPromise = null;
 let channelPromise = null;
@@ -90,4 +92,44 @@ export async function startRabbitConsumers(handlers) {
     });
   }
   return conn;
+}
+
+/** Returns a function that sends live events from the worker to every running API. */
+export async function openEventPublisher(conn) {
+  const channel = await conn.createChannel();
+  await channel.assertExchange(EVENTS, 'fanout', { durable: false });
+  return (event) => channel.publish(EVENTS, '', Buffer.from(JSON.stringify(event)));
+}
+
+/** Calls `onEvent` for each event of the worker, and connects again if RabbitMQ restarts. Returns a function that stops it. */
+export function subscribeToEvents(onEvent) {
+  let conn = null;
+  let stopped = false;
+  let timer;
+  const retry = () => {
+    if (!stopped) timer = globalThis.setTimeout(connect, 5000);
+  };
+  async function connect() {
+    conn = null;
+    try {
+      conn = await amqplib.connect(env.RABBITMQ_URL);
+      conn.on('error', (err) => logger.warn({ err }, 'Event connection error'));
+      conn.on('close', retry);
+      const channel = await conn.createChannel();
+      await channel.assertExchange(EVENTS, 'fanout', { durable: false });
+      const { queue } = await channel.assertQueue('', { exclusive: true });
+      await channel.bindQueue(queue, EVENTS, '');
+      await channel.consume(queue, (msg) => { if (msg) onEvent(JSON.parse(msg.content.toString('utf8'))); }, { noAck: true });
+    } catch (err) {
+      logger.warn({ err }, 'Live events from the worker are unavailable');
+      if (conn) conn.close().catch(() => {});
+      else retry();
+    }
+  }
+  connect();
+  return () => {
+    stopped = true;
+    globalThis.clearTimeout(timer);
+    conn?.close().catch(() => {});
+  };
 }

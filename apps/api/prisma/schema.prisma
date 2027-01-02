@@ -137,6 +137,7 @@ model ProviderTariffPlan {
 enum InvoiceStatus {
   PENDING
   PAID
+  VOID
 }
 
 model ProviderInvoice {
@@ -152,12 +153,14 @@ model ProviderInvoice {
   issuedById             String?
   paidById               String?
   paidAt                 DateTime?
+  voidedAt               DateTime?
   createdAt              DateTime      @default(now())
   updatedAt              DateTime      @updatedAt
   provider               Organization  @relation("ProviderInvoices", fields: [providerId], references: [id], onDelete: Cascade)
   consumerOrganization   Organization  @relation("ConsumerInvoices", fields: [consumerOrganizationId], references: [id], onDelete: Cascade)
   facility               Facility      @relation(fields: [facilityId], references: [id], onDelete: Cascade)
 
+  // The migration also allows only one check per facility and month that is not voided.
   @@index([providerId, createdAt])
   @@index([consumerOrganizationId, status, createdAt])
 }
@@ -523,6 +526,7 @@ enum AlertCategory {
   SENSOR_DISCONNECTION
   FORECASTED_PEAK_DEMAND
   OPTIMIZATION_RECOMMENDATION
+  BILLING
 }
 
 enum AlertSeverity {

@@ -7,6 +7,7 @@ import { facilityScope, requireAuth, requireCsrf, requireOrganization, requireRo
 import { detectAnomaly, telemetryProviders } from '../services/telemetryProviders.js';
 import { createAlert, createAlertOnce, createPowerOutageAlert } from '../services/alertService.js';
 import { env } from '../config/env.js';
+import { simulatedAssetsSchema } from './assets.js';
 import { energyBuckets, latestReadings } from '../services/energyRollup.js';
 import { getFacilityScheduleState } from '../services/facilityEstimateService.js';
 
@@ -38,6 +39,7 @@ const simulateSchema = z.object({
   assetId: z.string().min(1).nullable().optional(),
   spike: z.boolean().optional().default(false),
   recordedAt: z.coerce.date().optional(),
+  assets: simulatedAssetsSchema.optional(),
   controls: z.object({
     solarMultiplier: z.coerce.number().min(0).max(2).optional().default(1),
     daylightHours: z.coerce.number().min(6).max(16).optional(),
@@ -188,7 +190,7 @@ monitoringRouter.post(
       if (!asset) throw httpError(404, 'ASSET_NOT_FOUND', 'Asset not found in this facility');
     }
 
-    const inventory = await prisma.energyAsset.findMany({
+    const inventory = parsed.data.assets?.filter((asset) => ['ONLINE', 'WARNING', 'STANDBY'].includes(asset.status)) ?? await prisma.energyAsset.findMany({
       where: { facilityId: facility.id, organizationId: req.tenant.organizationId, status: { in: ['ONLINE', 'WARNING', 'STANDBY'] } },
       select: { assetType: true, status: true, capacityKw: true, batteryChargePct: true, metadata: true },
     });
@@ -262,7 +264,8 @@ monitoringRouter.post(
     });
 
     broadcastMeasurement(req.app, req.tenant.organizationId, measurement);
-    if (unservedKw > 0.5) {
+    // A shortage of test assets says nothing about the real facility.
+    if (unservedKw > 0.5 && !parsed.data.assets) {
       await createPowerOutageAlert({
         organizationId: req.tenant.organizationId,
         facilityId: facility.id,

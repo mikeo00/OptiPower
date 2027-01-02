@@ -4,6 +4,7 @@ import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { createAlert } from '../services/alertService.js';
+import { recordAuditLog } from '../services/auditService.js';
 
 export const assetsRouter = Router();
 
@@ -34,6 +35,11 @@ const assetBaseSchema = z.object({
   metadata: z.record(z.any()).nullable().optional(),
 });
 
+// Assets a what-if test uses instead of the saved ones. They are never stored as inventory.
+export const simulatedAssetsSchema = z.array(
+  assetBaseSchema.omit({ facilityId: true, panelCount: true, panelRatingKw: true }).required({ status: true, capacityKw: true })
+).max(100);
+
 const assetBodySchema = assetBaseSchema.refine((data) => data.assetType !== 'SOLAR_PANELS' || (data.panelCount != null && data.panelRatingKw != null), {
   message: 'Solar panels need a panel count and module rating',
   path: ['panelCount'],
@@ -60,6 +66,8 @@ const diagramSchema = z.object({
     })
   ),
 });
+
+const recordAsset = (req, action, resourceId) => recordAuditLog({ organizationId: req.tenant.organizationId, userId: req.auth.userId, action, resourceType: 'EnergyAsset', resourceId, req });
 
 assetsRouter.use(requireAuth, requireOrganization);
 
@@ -114,6 +122,7 @@ assetsRouter.post(
       include: { facility: { select: { id: true, name: true } } },
     });
 
+    await recordAsset(req, 'ASSET_ADDED', asset.id);
     res.status(201).json({ success: true, data: { asset } });
   })
 );
@@ -149,7 +158,7 @@ assetsRouter.get(
 assetsRouter.put(
   '/diagrams/:facilityId',
   requireCsrf,
-  requireRole('OWNER', 'MANAGER', 'ANALYST', 'TECHNICIAN'),
+  requireRole('OWNER', 'MANAGER', 'TECHNICIAN'),
   asyncHandler(async (req, res) => {
     const parsed = diagramSchema.safeParse(req.body);
     if (!parsed.success) throw httpError(400, 'INVALID_DIAGRAM', 'Invalid energy diagram payload');
@@ -279,6 +288,7 @@ assetsRouter.patch(
       });
     }
 
+    await recordAsset(req, 'ASSET_UPDATED', asset.id);
     res.json({ success: true, data: { asset } });
   })
 );
@@ -295,6 +305,7 @@ assetsRouter.delete(
     if (!existing) throw httpError(404, 'ASSET_NOT_FOUND', 'Energy asset not found');
 
     await prisma.energyAsset.delete({ where: { id: existing.id } });
+    await recordAsset(req, 'ASSET_REMOVED', existing.id);
     res.json({ success: true, data: { deletedId: existing.id } });
   })
 );

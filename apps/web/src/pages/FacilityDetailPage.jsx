@@ -14,13 +14,18 @@ import {
 } from 'recharts';
 import { Badge, Button, Card, DataTable } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
-import { formatTime } from '../lib/format.js';
+import { formatTime, money } from '../lib/format.js';
+import { usePolling, useSocketEvents } from '../lib/live.js';
+import { PayInvoiceDialog } from '../components/PayInvoiceDialog.jsx';
 
-export function FacilityDetailPage() {
+const ALERT_TONE = { critical: 'danger', warning: 'warning', info: 'neutral' };
+
+export function FacilityDetailPage({ role, onNotify }) {
   const { facilityId } = useParams();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [payTarget, setPayTarget] = useState(null);
 
   const loadFacility = useCallback(async () => {
     setLoading(true);
@@ -38,6 +43,11 @@ export function FacilityDetailPage() {
   useEffect(() => {
     loadFacility();
   }, [loadFacility]);
+
+  // New readings and alerts appear without a reload. A failed refresh keeps what is on screen.
+  const refresh = () => apiRequest(`/facilities/${facilityId}`).then(setData).catch(() => {});
+  useSocketEvents({ 'alert:created': refresh, 'alert:updated': refresh });
+  usePolling(refresh, 60_000);
 
   if (loading) {
     return (
@@ -92,6 +102,23 @@ export function FacilityDetailPage() {
         </div>
         <Badge tone="neutral">Efficiency rating unavailable</Badge>
       </div>
+      <Card className={`facility-alerts-card ${alerts.length ? 'has-alerts' : ''}`}>
+        <div className="facility-alerts-heading">
+          <h2>Active Alerts <Badge tone={alerts.length ? 'danger' : 'success'}>{alerts.length}</Badge></h2>
+          <Link className="text-link" to={`/notifications?facilityId=${encodeURIComponent(facility.id)}`}>Manage alerts</Link>
+        </div>
+        {alerts.length === 0 ? <p className="widget-kpi-sub">No active alerts for this facility.</p> : <div className="facility-alerts-list">
+          {alerts.map((alert) => (
+            <div key={alert.id} className="facility-alert-item">
+              <Badge tone={ALERT_TONE[alert.severity]}>{alert.severity}</Badge>
+              <span><strong>{alert.title}</strong><br/>{alert.message}</span>
+              <small>{formatTime(alert.timestamp, facility.timeZone, true)}</small>
+              {alert.invoiceId && ['owner', 'manager'].includes(role) && <Button size="sm" variant="primary" onClick={() => setPayTarget({ id: alert.invoiceId, description: alert.message })}>Pay</Button>}
+            </div>
+          ))}
+        </div>}
+      </Card>
+      <PayInvoiceDialog invoice={payTarget} onClose={() => setPayTarget(null)} onPaid={() => { onNotify?.('Monthly check paid.'); refresh(); }} onError={(message) => { onNotify?.(message, 'error'); refresh(); }} />
       <Card className="dashboard-filters-card"><p className="widget-kpi-sub">Readings are modeled from this facility’s setup and local weather until a real meter sends data. A dash means there is not enough data for that figure.</p></Card>
 
       <div className="dashboard-grid">
@@ -108,7 +135,7 @@ export function FacilityDetailPage() {
           <Card className="widget-card">
             <span className="widget-card-title">Recorded 30-Day Cost Estimate</span>
             <div className="widget-kpi">
-              <div className="widget-kpi-value">{metrics.monthlyCostUsd == null ? '—' : `$${metrics.monthlyCostUsd.toLocaleString()}`}</div>
+              <div className="widget-kpi-value">{metrics.monthlyCostUsd == null ? '—' : money(metrics.monthlyCostUsd)}</div>
               <span className="widget-kpi-sub">{facility.energyTariff}</span>
             </div>
           </Card>
@@ -184,26 +211,13 @@ export function FacilityDetailPage() {
 
         <div className="widget-slot widget-slot-md">
           <Card className="widget-card">
-            <span className="widget-card-title">Facility Profile & Alerts</span>
-            <div className="facility-meta-list" style={{ marginBottom: 12 }}>
+            <span className="widget-card-title">Facility Profile</span>
+            <div className="facility-meta-list">
               <div><span>Building Area</span><strong>{Number(facility.buildingAreaSqm).toLocaleString()} m²</strong></div>
               <div><span>Schedule</span><strong>{facility.operatingSchedule}</strong></div>
               <div><span>Grid Connection</span><strong>{facility.gridConnection}</strong></div>
               <div><span>Assigned Team</span><strong>{facility.assignments?.length ?? 0} members</strong></div>
             </div>
-            {alerts.length === 0 ? (
-              <p className="widget-kpi-sub">No active alerts for this facility.</p>
-            ) : (
-              <div className="facility-alerts-list">
-                {alerts.map((alt) => (
-                  <div key={alt.id} className="facility-alert-item">
-                    <Badge tone={alt.severity === 'critical' ? 'amber' : 'neutral'}>{alt.severity}</Badge>
-                    <span>{alt.title}</span>
-                    <small>{formatTime(alt.timestamp, facility.timeZone, true)}</small>
-                  </div>
-                ))}
-              </div>
-            )}
           </Card>
         </div>
       </div>

@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Card,
+  DataTable,
   EmptyState,
   Modal,
   Select,
@@ -39,6 +40,11 @@ export function SupportPage({ role, onNotify }) {
   const [creatingTicket, setCreatingTicket] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+
+  const [activity, setActivity] = useState([]);
+  useEffect(() => {
+    if (isStaff) apiRequest('/audit-logs?limit=20').then((result) => setActivity(result.logs ?? [])).catch((cause) => setError(cause.message));
+  }, [isStaff]);
 
   const [ticketForm, setTicketForm] = useState({
     subject: '',
@@ -357,6 +363,20 @@ export function SupportPage({ role, onNotify }) {
             )}
           </Card>
         </div>
+      )}
+
+      {isStaff && activity.length > 0 && (
+        <Card style={{ padding: 18 }}>
+          <h3 style={{ margin: '0 0 10px' }}>Activity log</h3>
+          <DataTable
+            columns={[
+              { key: 'action', label: 'Action', render: (log) => <strong>{log.action.replaceAll('_', ' ')}</strong> },
+              { key: 'user', label: 'Person', render: (log) => log.user?.fullName ?? 'System' },
+              { key: 'time', label: 'Time', render: (log) => new Date(log.createdAt).toLocaleString() },
+            ]}
+            rows={activity}
+          />
+        </Card>
       )}
 
       {isStaff && data?.operationalLogs?.length > 0 && (

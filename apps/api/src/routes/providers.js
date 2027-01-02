@@ -5,10 +5,11 @@ import { asyncHandler, httpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireCsrf, requireOrganization, requireRole } from '../middleware/auth.js';
 import { createAlert } from '../services/alertService.js';
+import { recordAuditLog } from '../services/auditService.js';
+import { billableUsage, closeInvoiceAlerts, invoiceInclude, issueInvoice, sendInvoiceAlert, usd } from '../services/billing.js';
 import { energyBuckets, latestReadings } from '../services/energyRollup.js';
 import { activeAssets, GENERATOR_TYPES, totalCapacityKw } from '../services/facilityEstimateService.js';
 import { facilityReservationKw } from '../services/providerAllocation.js';
-import { hourlyRate } from '../services/tariffs.js';
 
 export const providersRouter = Router();
 
@@ -22,6 +23,11 @@ const createInvoiceSchema = z.object({
   kwhUsed: z.coerce.number().positive().max(100_000_000),
   amountUsd: z.coerce.number().positive().max(100_000_000).optional(),
   note: z.string().trim().max(300).optional().default(''),
+});
+
+const editInvoiceSchema = createInvoiceSchema.pick({ kwhUsed: true }).extend({
+  amountUsd: z.coerce.number().positive().max(100_000_000),
+  note: z.string().trim().max(300).optional(),
 });
 
 const providerNotifySchema = z.object({
@@ -98,6 +104,10 @@ function normalizeSupplyAssets(assets) {
 function declaredFirmProviderCapacityKw(assets) {
   return totalCapacityKw(activeAssets(Array.isArray(assets) ? assets : [], 'GRID_CONNECTION', ...GENERATOR_TYPES));
 }
+
+const recordInvoice = (req, action, invoice) => recordAuditLog({
+  organizationId: req.tenant.organizationId, userId: req.auth.userId, action, resourceType: 'ProviderInvoice', resourceId: invoice.id, req,
+});
 
 providersRouter.use(requireAuth, requireOrganization);
 
@@ -223,14 +233,10 @@ providersRouter.get(
     const mapFacilityRow = (f) => {
       const latest = latestByFacility.get(f.id);
       const currentLoadKw = latest ? Number(latest.powerDemandKw ?? 0) : null;
-      // Only energy this provider supplied is billable. A meter that does not
-      // report provider energy is billed on the energy it bought.
-      const supplied = hours.filter((row) => row.facilityId === f.id)
-        .map((row) => ({ kwh: row.providerUnknownCount ? row.purchasedKwh : row.providerKwh, start: row.start }));
-      const estimatedMonthlyKwh = supplied.length ? Math.round(supplied.reduce((sum, row) => sum + row.kwh, 0)) : null;
-      const estimatedMonthlyBillUsd = supplied.length
-        ? Math.round(supplied.reduce((sum, row) => sum + row.kwh * (hourlyRate(f, row.start) ?? 0), 0) * 100) / 100
-        : null;
+      const supplied = hours.filter((row) => row.facilityId === f.id);
+      const usage = supplied.length ? billableUsage(f, supplied) : null;
+      const estimatedMonthlyKwh = usage?.kwhUsed ?? null;
+      const estimatedMonthlyBillUsd = usage?.amountUsd ?? null;
       return {
         id: f.id,
         name: f.name,
@@ -483,7 +489,7 @@ providersRouter.post(
     }
 
     const existing = await prisma.providerInvoice.findFirst({
-      where: { providerId: org.id, facilityId: facility.id, billingMonth: parsed.data.billingMonth },
+      where: { providerId: org.id, facilityId: facility.id, billingMonth: parsed.data.billingMonth, status: { not: 'VOID' } },
       select: { status: true },
     });
     if (existing) {
@@ -498,35 +504,85 @@ providersRouter.post(
     const rate = facility.providerTariffPlan?.shoulderRate ?? 0.15;
     const amountUsd = parsed.data.amountUsd ?? Math.round(kwhUsed * rate * 100) / 100;
 
-    const invoice = await prisma.providerInvoice.create({
-      data: {
-        providerId: org.id,
-        consumerOrganizationId: facility.organizationId,
-        facilityId: facility.id,
-        billingMonth: parsed.data.billingMonth,
-        kwhUsed,
-        amountUsd,
-        note: parsed.data.note || null,
-        issuedById: req.auth.userId,
-      },
-      include: {
-        consumerOrganization: { select: { id: true, name: true } },
-        facility: { select: { id: true, name: true } },
-      },
-    });
-
-    await createAlert({
-      organizationId: facility.organizationId,
+    const invoice = await issueInvoice({
+      providerId: org.id,
+      consumerOrganizationId: facility.organizationId,
       facilityId: facility.id,
-      category: 'HIGH_CONSUMPTION',
+      billingMonth: parsed.data.billingMonth,
+      kwhUsed,
+      amountUsd,
+      note: parsed.data.note || null,
+      issuedById: req.auth.userId,
+    }, { app: req.app });
+    await recordInvoice(req, 'INVOICE_ISSUED', invoice);
+
+    res.status(201).json({ success: true, data: { invoice } });
+  })
+);
+
+// Only the provider that issued a check can change it.
+async function findIssuedInvoice(req) {
+  const invoice = await prisma.providerInvoice.findFirst({ where: { id: req.params.invoiceId, providerId: req.tenant.organizationId } });
+  if (!invoice) throw httpError(404, 'INVOICE_NOT_FOUND', 'Monthly check not found');
+  return invoice;
+}
+
+const notPending = () => httpError(409, 'INVOICE_NOT_PENDING', 'Only an unpaid monthly check can be edited or sent again');
+
+providersRouter.patch(
+  '/invoices/:invoiceId',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER'),
+  asyncHandler(async (req, res) => {
+    const parsed = editInvoiceSchema.safeParse(req.body);
+    if (!parsed.success) throw httpError(400, 'INVALID_INVOICE', parsed.error.issues[0]?.message || 'Provide valid monthly check details');
+    const { id } = await findIssuedInvoice(req);
+    // The PENDING condition keeps the amount of a check that is being paid at the same moment.
+    const { count } = await prisma.providerInvoice.updateMany({ where: { id, status: 'PENDING' }, data: parsed.data });
+    if (!count) throw notPending();
+    const invoice = await prisma.providerInvoice.findUnique({ where: { id }, include: invoiceInclude });
+    await sendInvoiceAlert(invoice, 'UPDATED', { userId: req.auth.userId, app: req.app });
+    await recordInvoice(req, 'INVOICE_UPDATED', invoice);
+    res.json({ success: true, data: { invoice } });
+  })
+);
+
+providersRouter.post(
+  '/invoices/:invoiceId/resend',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER'),
+  asyncHandler(async (req, res) => {
+    const { id } = await findIssuedInvoice(req);
+    const invoice = await prisma.providerInvoice.findUnique({ where: { id }, include: invoiceInclude });
+    if (invoice.status !== 'PENDING') throw notPending();
+    await sendInvoiceAlert(invoice, 'REMINDER', { userId: req.auth.userId, app: req.app });
+    await recordInvoice(req, 'INVOICE_RESENT', invoice);
+    res.json({ success: true, data: { invoice } });
+  })
+);
+
+providersRouter.post(
+  '/invoices/:invoiceId/void',
+  requireCsrf,
+  requireRole('OWNER', 'MANAGER'),
+  asyncHandler(async (req, res) => {
+    const { id } = await findIssuedInvoice(req);
+    const { count } = await prisma.providerInvoice.updateMany({ where: { id, status: { not: 'VOID' } }, data: { status: 'VOID', voidedAt: new Date() } });
+    if (!count) throw httpError(409, 'INVOICE_VOID', 'This monthly check was cancelled');
+    const invoice = await prisma.providerInvoice.findUnique({ where: { id }, include: invoiceInclude });
+    await closeInvoiceAlerts(invoice, { userId: req.auth.userId, app: req.app });
+    await createAlert({
+      organizationId: invoice.consumerOrganizationId,
+      facilityId: invoice.facilityId,
+      category: 'BILLING',
       severity: 'INFO',
-      title: `Monthly electricity check (${parsed.data.billingMonth}) from ${org.name}`,
-      message: `Amount due: $${amountUsd} for ${kwhUsed.toLocaleString()} kWh at ${facility.name}.`,
+      title: `Electricity check cancelled (${invoice.billingMonth})`,
+      message: `${invoice.provider.name} cancelled the check of ${usd(invoice.amountUsd)} for ${invoice.facility.name}. There is nothing to pay for it.`,
       createdById: req.auth.userId,
       app: req.app,
     });
-
-    res.status(201).json({ success: true, data: { invoice } });
+    await recordInvoice(req, 'INVOICE_VOIDED', invoice);
+    res.json({ success: true, data: { invoice } });
   })
 );
 
@@ -560,13 +616,15 @@ providersRouter.patch(
     });
     if (!existing) throw httpError(404, 'INVOICE_NOT_FOUND', 'Monthly check not found');
     if (existing.status === 'PAID') throw httpError(409, 'ALREADY_PAID', 'This monthly check is already paid');
+    if (existing.status === 'VOID') throw httpError(409, 'INVOICE_VOID', 'This monthly check was cancelled');
 
     // The PENDING condition lets only one of two simultaneous payments through.
     const paid = await prisma.providerInvoice.updateMany({
-      where: { id: existing.id, status: 'PENDING' },
+      where: { id: existing.id, status: 'PENDING', amountUsd: existing.amountUsd },
       data: { status: 'PAID', paidById: req.auth.userId, paidAt: new Date() },
     });
-    if (!paid.count) throw httpError(409, 'ALREADY_PAID', 'This monthly check is already paid');
+    if (!paid.count) throw httpError(409, 'INVOICE_CHANGED', 'This monthly check was just paid or changed. Check it and try again.');
+    await closeInvoiceAlerts(existing, { userId: req.auth.userId, app: req.app });
     const invoice = await prisma.providerInvoice.findUnique({
       where: { id: existing.id },
       include: {
@@ -577,13 +635,14 @@ providersRouter.patch(
 
     await createAlert({
       organizationId: existing.providerId,
-      category: 'OPTIMIZATION_RECOMMENDATION',
+      category: 'BILLING',
       severity: 'INFO',
       title: `Monthly check paid (${existing.billingMonth})`,
-      message: `${existing.facility?.name ?? 'Customer'} paid $${existing.amountUsd} for ${existing.billingMonth}.`,
+      message: `${existing.facility?.name ?? 'Customer'} paid ${usd(existing.amountUsd)} for ${existing.billingMonth}.`,
       createdById: req.auth.userId,
       app: req.app,
     });
+    await recordInvoice(req, 'INVOICE_PAID', invoice);
 
     res.json({ success: true, data: { invoice } });
   })

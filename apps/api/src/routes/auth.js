@@ -70,7 +70,11 @@ async function openSession({ userId, organizationId, res }) {
 async function createUserAndOrganization(data, res) {
   const passwordHash = await hashPassword(data.password);
   const result = await prisma.$transaction(async (tx) => {
-    const user = await tx.user.create({ data: { email: data.email, fullName: data.fullName, passwordHash } });
+    // Someone who was removed from their last organization cannot sign in, so registering with the same password brings the account back.
+    const removed = await tx.user.findFirst({ where: { email: data.email, memberships: { none: {} } } });
+    const user = removed && await verifyPassword(data.password, removed.passwordHash)
+      ? removed
+      : await tx.user.create({ data: { email: data.email, fullName: data.fullName, passwordHash } });
     let organization;
     if (data.invitationToken) {
       const invitation = await tx.organizationInvitation.findUnique({ where: { tokenHash: hashOpaqueToken(data.invitationToken) } });
@@ -135,6 +139,10 @@ authRouter.post('/login', sameOrigin, limiter, asyncHandler(async (req, res) => 
   const valid = user ? await verifyPassword(data.password, user.passwordHash) : (await hashPassword(data.password), false);
   if (!user || !valid) throw httpError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
   const memberships = await getMemberships(user.id);
+  // An account without an organization has nothing to open, unless an invitation is waiting for it.
+  if (!memberships.length && !await prisma.organizationInvitation.findFirst({ where: { email: user.email, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true } })) {
+    throw httpError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
+  }
   const organizationId = memberships[0]?.organizationId ?? null;
   await openSession({ userId: user.id, organizationId, res });
   return success(res, { user: { id: user.id, email: user.email, fullName: user.fullName } });

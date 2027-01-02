@@ -97,7 +97,7 @@ npm run build      # build API and web workspaces
 npm test           # run API and web test suites
 ```
 
-For detailed browser workflows and calculation checks, see [`TESTING_GUIDE.md`](TESTING_GUIDE.md). For a plain-language setup walkthrough, see the [Organization and Facility Manual](docs/organization-and-facility-user-manual.md).
+For detailed browser workflows and calculation checks, see [`TESTING_GUIDE.md`](TESTING_GUIDE.md). To see every optimization recommendation step by step, follow the [optimization demo guide](docs/optimization-demo-guide.md). For a plain-language setup walkthrough, see the [Organization and Facility Manual](docs/organization-and-facility-user-manual.md).
 
 ## Demo account
 

@@ -3,6 +3,7 @@ import { enqueueJob, QUEUES } from '../lib/jobQueue.js';
 import { captureException } from '../lib/errorTracker.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
+import { issueMonthlyInvoices } from './billing.js';
 import { runFacilityMeterSimulation } from './facilityMeterSimulation.js';
 import { executeForecastRun } from './forecastingEngine.js';
 import { executeOptimizationRun } from './optimizationEngine.js';
@@ -88,6 +89,7 @@ export function startScheduledTasks({ app = null } = {}) {
   failInterruptedJobs().catch((err) => logger.error({ err }, 'Interrupted jobs could not be closed'));
   const stops = [
     every(60_000, 'Scheduled report scan', () => runDueSchedules(app)),
+    every(3600_000, 'Monthly checks', () => issueMonthlyInvoices({ app })),
     every(86400_000, 'Old sample cleanup', () => deleteOldSamples()),
     every(60_000, 'Modelled facility sampling', async () => {
       const result = await runFacilityMeterSimulation({ app });

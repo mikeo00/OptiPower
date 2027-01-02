@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { hashPassword } from './lib/passwords.js';
 import { prisma } from './lib/prisma.js';
 import { createAlert } from './services/alertService.js';
+import { issueInvoice } from './services/billing.js';
 import { batteryState, dispatchHour, loadPower } from './services/facilityEstimateService.js';
 import { modelledMeasurement } from './services/facilityMeterSimulation.js';
 import { executeForecastRun } from './services/forecastingEngine.js';
@@ -132,7 +133,7 @@ export async function createDemo(password, { domain = DOMAIN, label = 'Demo' } =
     facilities.push(await prisma.facility.create({
       data: {
         ...site, organizationId: consumer.id, timeZone: 'Asia/Beirut',
-        ...(plan == null ? {} : { providerId: provider.id, providerTariffPlanId: plans[plan].id, providerConnectionStatus: 'APPROVED', providerReviewedAt: new Date() }),
+        ...(plan == null ? {} : { providerId: provider.id, providerTariffPlanId: plans[plan].id, providerConnectionStatus: 'APPROVED', providerReviewedAt: new Date(Date.now() - DAYS * 86400_000) }),
         energyAssets: { create: assets.map((asset) => ({ organizationId: consumer.id, ...asset })) },
         assignments: { create: [{ userId: users.manager.id, role: 'MANAGER' }, { userId: users.technician.id, role: 'TECHNICIAN' }] },
       },
@@ -175,10 +176,10 @@ export async function createDemo(password, { domain = DOMAIN, label = 'Demo' } =
   const used = await prisma.energyMeasurement.aggregate({ where: { facilityId: hotel.id }, _sum: { purchasedKw: true } });
   // The saved history covers this month, so last month's bill uses the same daily average.
   const kwhUsed = Math.round(used._sum.purchasedKw / 6 / DAYS * lastMonth.getUTCDate());
-  await prisma.providerInvoice.create({ data: {
+  await issueInvoice({
     providerId: provider.id, consumerOrganizationId: consumer.id, facilityId: hotel.id, billingMonth: lastMonth.toISOString().slice(0, 7),
     kwhUsed, amountUsd: Math.round(kwhUsed * 18) / 100, issuedById: users.provider.id,
-  } });
+  });
   await createAlert({
     organizationId: consumer.id, facilityId: factory.id, category: 'EQUIPMENT_FAILURE', severity: 'WARNING', createdById: users.manager.id,
     title: 'Clean the solar panels', message: 'Output has dropped after the dusty week. Clean the panels before Friday.',

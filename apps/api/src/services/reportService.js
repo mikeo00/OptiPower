@@ -23,6 +23,22 @@ export function toCsv(columns, rows) {
   return `${header}\n${body}`;
 }
 
+// The same names as on the Reports page, for the PDF and the email.
+export const SUMMARY_LABELS = {
+  measurementCount: 'Saved measurements',
+  totalConsumptionKwh: 'Total consumption (kWh)',
+  totalCostUsd: 'Total cost (USD)',
+  totalRenewableKwh: 'Solar energy (kWh)',
+  totalCarbonKg: 'Carbon emissions (kg)',
+  facilitiesCompared: 'Facilities compared',
+  totalRuns: 'Forecast runs',
+  totalForecastedKwh: 'Forecast energy (kWh)',
+  totalForecastedCostUsd: 'Forecast cost (USD)',
+  totalScenarios: 'Scenarios',
+  totalEstimatedSavingsUsd: 'Estimated savings (USD)',
+  avgPeakReductionKw: 'Average peak reduction (kW)',
+};
+
 const SOURCES = ['solarKwh', 'batteryKwh', 'generatorKwh', 'gridKwh', 'unattributedKwh', 'purchasedKwh'];
 
 function totals(rows) {
@@ -229,7 +245,7 @@ export async function executeReportJob(reportId, { app, recipientEmail } = {}) {
         subject: `OptiPower report ready: ${updated.title}`,
         text: [
           `${updated.title} (${updated.facility?.name ?? 'All facilities'})`,
-          ...Object.entries(summary).map(([key, value]) => `${key}: ${value ?? 'N/A'}`),
+          ...Object.entries(summary).map(([key, value]) => `${SUMMARY_LABELS[key] ?? key}: ${value ?? 'N/A'}`),
           `Open it at ${env.WEB_ORIGIN}/reports`,
         ].join('\n'),
       });

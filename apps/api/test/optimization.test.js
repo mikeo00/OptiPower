@@ -121,6 +121,29 @@ test('optimization engine validates constraints, executes async, generates expla
       })),
     });
 
+    // Simulation Lab: test assets drive the simulation and the optimizer, and the saved assets stay untouched
+    const savedAssets = await prisma.energyAsset.findMany({ where: { facilityId }, orderBy: { id: 'asc' } });
+    const simulate = (assets) => owner.post('/api/v1/monitoring/simulate').set('X-CSRF-Token', csrfA)
+      .send({ facilityId, assets, controls: { lightingKw: 50 } });
+    const ids = [];
+    for (let index = 0; index < 12; index += 1) {
+      const sample = await simulate([{ name: 'Test grid', assetType: 'GRID_CONNECTION', status: 'ONLINE', capacityKw: 5 }]);
+      assert.equal(sample.status, 201, JSON.stringify(sample.body));
+      assert.equal(sample.body.data.measurement.gridImportKw, 5);
+      ids.push(sample.body.data.measurement.id);
+    }
+    assert.equal(await prisma.alert.count({ where: { facilityId, category: 'POWER_OUTAGE' } }), 0, 'a shortage of test assets is not an outage');
+    assert.equal((await simulate([{ name: 'Bad', assetType: 'GRID_CONNECTION', status: 'ONLINE', capacityKw: -1 }])).status, 400);
+    const labRun = await owner.post('/api/v1/optimization/run').set('X-CSRF-Token', csrfA).send({
+      facilityId, name: 'Lab', includeSimulatedData: true, simulatedMeasurementIds: ids,
+      simulatedAssets: [{ name: 'Test grid', assetType: 'GRID_CONNECTION', status: 'ONLINE', capacityKw: 5 }],
+    });
+    assert.equal(labRun.status, 202, JSON.stringify(labRun.body));
+    const lab = await waitForOptimizationCompletion(owner, labRun.body.data.run.id);
+    assert.equal(lab.assumptions.gridImportLimitKw, 5);
+    assert.ok(lab.recommendations.some((item) => item.category === 'UPGRADE_GENERATOR'));
+    assert.deepEqual(await prisma.energyAsset.findMany({ where: { facilityId }, orderBy: { id: 'asc' } }), savedAssets);
+
     // Invalid constraint check: minBatterySocPct >= maxBatterySocPct
     const badRes = await owner
       .post('/api/v1/optimization/run')

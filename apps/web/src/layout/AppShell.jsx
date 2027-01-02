@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import logo from '../assets/logo.png';
 import { Icon } from '../components/Icon.jsx';
+import { LogoMark } from '../components/LogoMark.jsx';
 import { Badge, Button, Drawer, EmptyState, IconButton, Popover, Select, Skeleton } from '../components/ui/index.jsx';
 import { navSections, routeDetails } from '../lib/navigation.js';
 import { apiRequest } from '../lib/api.js';
@@ -177,11 +177,11 @@ export function AppShell({ children, session, onOrganizationChange, onLogout, sw
 
 function SidebarContent({ role, organization, sections, onNavigate, onCloseSidebar, locale, t }) {
   return <div className="sidebar-inner">
-    <Link className="brand" to="/" onClick={onNavigate}><img className="brand-image" src={logo} alt="" /><span>OptiPower</span></Link>
+    <Link className="brand" to="/overview" onClick={onNavigate}><LogoMark/><span>OptiPower</span></Link>
     {onCloseSidebar && <IconButton className="sidebar-close-button" label={t('Close navigation')} onClick={onCloseSidebar}><Icon name="close" size={16} /></IconButton>}
     <div className="sidebar-workspace"><span className="workspace-monogram">{initials(organization?.name)}</span><span><strong>{organization?.name ?? t('Organization')}</strong><small>{localeText(t, 'Organization workspace', 'مساحة عمل المؤسسة', locale)}</small></span></div>
     <nav className="side-nav" aria-label={localeText(t, 'Main navigation', 'القائمة الرئيسية', locale)}>
-      {sections.map((section) => <div className="nav-section" key={section.label}><p className="nav-section-label">{section.label}</p>{section.items.map((item) => <NavLink key={item.path} to={item.path} end={item.path === '/'} onClick={onNavigate} className={({ isActive }) => `nav-item ${isActive ? 'nav-item-active' : ''}`}><Icon name={item.icon} size={18} /><span>{item.label}</span></NavLink>)}</div>)}
+      {sections.map((section) => <div className="nav-section" key={section.label}><p className="nav-section-label">{section.label}</p>{section.items.map((item) => <NavLink key={item.path} to={item.path} onClick={onNavigate} className={({ isActive }) => `nav-item ${isActive ? 'nav-item-active' : ''}`}><Icon name={item.icon} size={18} /><span>{item.label}</span></NavLink>)}</div>)}
     </nav>
     <div className="sidebar-bottom"><div className="role-chip"><span className="role-indicator" /><span>{localeText(t, 'Organization role', 'دور المؤسسة', locale)}</span><strong>{roleLabels[role] ?? role}</strong></div><div className="sidebar-help-card"><span className="help-icon"><Icon name="support" size={17} /></span><strong>{localeText(t, 'Need a hand?', 'هل تحتاج إلى مساعدة؟', locale)}</strong><span>{localeText(t, 'Visit the support center.', 'تفضّل بزيارة مركز الدعم.', locale)}</span><Link to="/support" onClick={onNavigate}>{localeText(t, 'Get support', 'احصل على الدعم', locale)} <Icon name="arrow" size={13} /></Link></div><p className="sidebar-version">OPTIPOWER <span>·</span> {localeText(t, 'SECURE WORKSPACE', 'مساحة عمل آمنة', locale)}</p></div>
   </div>;

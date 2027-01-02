@@ -1,11 +1,11 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from './auth/AuthContext.jsx';
 import { AppShell } from './layout/AppShell.jsx';
 import { AboutPage, ContactPage, PrivacyPage } from './pages/PublicPages.jsx';
 import { NotFoundPage } from './pages/NotFoundPage.jsx';
 import { AcceptInvitationPage, ForgotPasswordPage, LoginPage, RegisterPage, ResetPasswordPage } from './pages/AuthPages.jsx';
-import { Button, Card, Skeleton, TextInput } from './components/ui/index.jsx';
+import { Button, Card, IconButton, Skeleton, TextInput } from './components/ui/index.jsx';
 import { Icon } from './components/Icon.jsx';
 import { apiRequest } from './lib/api.js';
 import { LocaleProvider } from './lib/LocaleContext.jsx';
@@ -37,7 +37,8 @@ function AppRoutes() {
   if (loading) return <main className="auth-loading"><span className="skeleton auth-loading-mark"/><span>Checking your secure session…</span></main>;
 
   return <Suspense fallback={null}><Routes>
-    <Route path="/home" element={<HomePage/>}/>
+    <Route path="/" element={<HomePage/>}/>
+    <Route path="/home" element={<Navigate to={{ pathname: '/', hash: location.hash }} replace/>}/>
     <Route path="/about" element={<AboutPage/>}/>
     <Route path="/privacy" element={<PrivacyPage/>}/>
     <Route path="/contact" element={<ContactPage/>}/>
@@ -46,64 +47,72 @@ function AppRoutes() {
     <Route path="/forgot-password" element={<ForgotPasswordPage/>}/>
     <Route path="/reset-password" element={<ResetPasswordPage/>}/>
     <Route path="/accept-invitation" element={<AcceptInvitationPage/>}/>
-    <Route path="*" element={session ? <AuthenticatedApp/> : location.pathname === '/' ? <HomePage/> : <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace/>}/>
+    <Route path="*" element={session ? <AuthenticatedApp/> : <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace/>}/>
   </Routes></Suspense>;
 }
 
 function AuthenticatedApp() {
   const auth = useAuth();
   const navigate = useNavigate();
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState(null);
+  const notify = useCallback((message, tone = 'success') => setToast({ message, tone }), []);
+  const notifyError = useCallback((message) => notify(message, 'error'), [notify]);
   const [switching, setSwitching] = useState(false);
   const organizations = auth.session.organizations;
 
   useEffect(() => {
     if (organizations.length && !auth.session.activeOrganizationId) {
-      auth.switchOrganization(organizations[0].id).catch((error) => setToast(error.message));
+      auth.switchOrganization(organizations[0].id).catch((error) => notifyError(error.message));
     }
-  }, [auth.session.activeOrganizationId, auth.switchOrganization, organizations]);
+  }, [auth.session.activeOrganizationId, auth.switchOrganization, organizations, notifyError]);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = globalThis.setTimeout(() => setToast(null), 4000);
+    return () => globalThis.clearTimeout(timer);
+  }, [toast]);
 
   async function switchOrganization(id) {
     setSwitching(true);
-    try { await auth.switchOrganization(id); setToast('Organization switched.'); }
-    catch (error) { setToast(error.message); }
+    try { await auth.switchOrganization(id); notify('Organization switched.'); }
+    catch (error) { notifyError(error.message); }
     finally { setSwitching(false); }
   }
 
   async function logout() {
     try { await auth.signOut(); }
-    catch { setToast('Your local session was cleared.'); }
+    catch { notify('Your local session was cleared.', 'info'); }
     navigate('/login', { replace: true });
   }
 
-  if (!organizations.length) return <OrganizationSetup onCreated={auth.reload} onNotify={setToast}/>;
+  if (!organizations.length) return <OrganizationSetup onCreated={auth.reload} onNotify={notify} onLeave={logout}/>;
   if (!auth.session.activeOrganizationId) return <main className="auth-loading"><span className="skeleton auth-loading-mark"/><span>Opening your organization…</span></main>;
 
   const role = (auth.session.role || 'support').toLowerCase();
   return <>
     <AppShell key={auth.session.activeOrganizationId} session={auth.session} onOrganizationChange={switchOrganization} onLogout={logout} switching={switching}>
       <Suspense fallback={<Skeleton className="chart-skeleton"/>}><Routes>
-        <Route path="/" element={<OverviewPage onNotify={setToast}/>}/>
-        <Route path="/facilities" element={<FacilitiesPage role={role} onNotify={setToast}/>}/>
-        <Route path="/facilities/:facilityId" element={<FacilityDetailPage/>}/>
-        <Route path="/assets" element={<AssetsPage role={role} onNotify={setToast}/>}/>
-        <Route path="/monitoring" element={<MonitoringPage role={role} onNotify={setToast}/>}/>
-        <Route path="/simulation-lab" element={import.meta.env.DEV && ['owner', 'manager', 'technician'].includes(role) ? <SimulationLabPage role={role}/> : <Navigate to="/monitoring" replace/>}/>
-        <Route path="/forecasting" element={<ForecastingPage role={role} onNotify={setToast}/>}/>
-        <Route path="/optimization" element={<OptimizationPage role={role} onNotify={setToast}/>}/>
-        <Route path="/notifications" element={<NotificationsPage role={role} onNotify={setToast}/>}/>
-        <Route path="/reports" element={<ReportsPage role={role} onNotify={setToast}/>}/>
-        <Route path="/support" element={<SupportPage role={role} onNotify={setToast}/>}/>
-        <Route path="/provider" element={<ProviderPage role={role} onNotify={setToast}/>}/>
-        <Route path="/settings" element={<SettingsPage session={auth.session} onSessionChanged={auth.reload} onNotify={setToast}/>}/>
+        <Route path="/overview" element={<OverviewPage onNotify={notify}/>}/>
+        <Route path="/facilities" element={<FacilitiesPage role={role} onNotify={notify}/>}/>
+        <Route path="/facilities/:facilityId" element={<FacilityDetailPage role={role} onNotify={notify}/>}/>
+        <Route path="/assets" element={<AssetsPage role={role} onNotify={notify}/>}/>
+        <Route path="/monitoring" element={<MonitoringPage role={role} onNotify={notify}/>}/>
+        <Route path="/simulation-lab" element={import.meta.env.DEV && ['owner', 'manager', 'technician'].includes(role) ? <SimulationLabPage role={role} onNotify={notify}/> : <Navigate to="/monitoring" replace/>}/>
+        <Route path="/forecasting" element={<ForecastingPage role={role} onNotify={notify}/>}/>
+        <Route path="/optimization" element={<OptimizationPage role={role} onNotify={notify}/>}/>
+        <Route path="/notifications" element={<NotificationsPage role={role} onNotify={notify}/>}/>
+        <Route path="/reports" element={<ReportsPage role={role} onNotify={notify}/>}/>
+        <Route path="/support" element={<SupportPage role={role} onNotify={notify}/>}/>
+        <Route path="/provider" element={<ProviderPage role={role} onNotify={notify}/>}/>
+        <Route path="/settings" element={<SettingsPage session={auth.session} onSessionChanged={auth.reload} onNotify={notify}/>}/>
         <Route path="*" element={<NotFoundPage/>}/>
       </Routes></Suspense>
     </AppShell>
-    {toast && <div className="toast-stack"><div className="toast" role="status" aria-live="polite"><Icon name="info" size={18}/><span>{toast}</span><Button variant="plain" size="sm" onClick={() => setToast('')}>Dismiss</Button></div></div>}
+    <div className="toast-stack" role="status" aria-live="polite">{toast && <div key={toast.message} className={`toast toast-${toast.tone}`}><Icon name={toast.tone === 'success' ? 'checkCircle' : 'info'} size={20}/><span>{toast.message}</span><IconButton label="Dismiss" onClick={() => setToast(null)}><Icon name="close" size={16}/></IconButton></div>}</div>
   </>;
 }
 
-function OrganizationSetup({ onCreated, onNotify }) {
+function OrganizationSetup({ onCreated, onNotify, onLeave }) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -115,5 +124,5 @@ function OrganizationSetup({ onCreated, onNotify }) {
     catch (cause) { setError(cause.message); }
     finally { setSaving(false); }
   }
-  return <main className="organization-setup"><Card><span className="setup-icon"><Icon name="facilities" size={23}/></span><h1>Create an organization</h1><p>Your account isn’t part of an organization yet. Create one to start your OptiPower workspace.</p><form onSubmit={create}><TextInput label="Organization name" minLength={2} maxLength={100} required value={name} onChange={(event) => setName(event.target.value)}/>{error && <p className="form-error" role="alert">{error}</p>}<Button type="submit" variant="primary" disabled={saving}>{saving ? 'Creating…' : 'Create organization'} <Icon name="arrow" size={16}/></Button></form></Card></main>;
+  return <main className="organization-setup"><Card><span className="setup-icon"><Icon name="facilities" size={23}/></span><h1>Create an organization</h1><p>Your account isn’t part of an organization yet. Create one to start your OptiPower workspace.</p><form onSubmit={create}><TextInput label="Organization name" minLength={2} maxLength={100} required value={name} onChange={(event) => setName(event.target.value)}/>{error && <p className="form-error" role="alert">{error}</p>}<Button type="submit" variant="primary" disabled={saving}>{saving ? 'Creating…' : 'Create organization'} <Icon name="arrow" size={16}/></Button><Button variant="plain" onClick={onLeave}>Back to sign in</Button></form></Card></main>;
 }

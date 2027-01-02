@@ -99,13 +99,14 @@ export const telemetryProviders = {
           remainingSolarKw -= -batteryPower;
         }
       }
-      const renewableKw = Math.round(solarAvailableKw);
+      const renewableKw = Math.round(solarAvailableKw * 10) / 10;
       const generatorCapacityKw = generatorEnabled ? supply.filter((asset) =>
         ['DIESEL_GENERATOR', 'NATURAL_GAS_GENERATOR'].includes(asset.assetType) &&
         !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status) &&
         (asset.fuelLevelLitres == null || Number(asset.fuelLevelLitres) > 0))
         .reduce((sum, asset) => sum + Math.max(0, asset.capacityKw), 0) : 0;
-      const generatorKw = Math.round(Math.min(generatorCapacityKw, remainingDemandKw));
+      // Round only what is reported: rounding the supply first would show a shortage that does not exist.
+      const generatorKw = Math.min(generatorCapacityKw, remainingDemandKw);
       const remainingAfterGeneratorKw = Math.max(0, remainingDemandKw - generatorKw);
       const gridCapacityKw = gridAvailable
         ? supply.filter((asset) => asset.assetType === 'GRID_CONNECTION' && !['OFFLINE', 'FAULT', 'STANDBY'].includes(asset.status))
@@ -126,7 +127,7 @@ export const telemetryProviders = {
         voltageV: Math.round((228 + Math.random() * 6) * 10) / 10,
         currentA: Math.round((servedDemandKw * 1000) / 400 / 1.732),
         renewableKw,
-        generatorKw,
+        generatorKw: Math.round(generatorKw * 10) / 10,
         batterySocPct: updatedBatterySocPct == null ? null : Math.round(updatedBatterySocPct * 10) / 10,
         gridImportKw,
         gridExportKw,

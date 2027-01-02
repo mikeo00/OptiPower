@@ -82,7 +82,7 @@ async function buildFacilityDashboard(facility) {
       where: { facilityId: facility.id, assetId: { not: null }, dataSource: { not: 'SIMULATED' }, recordedAt: { gte: new Date(now.getTime() - 30 * 86400000) } },
       distinct: ['assetId'], orderBy: { recordedAt: 'desc' }, select: { assetId: true, powerDemandKw: true },
     }),
-    prisma.alert.findMany({ where: { facilityId: facility.id, organizationId: facility.organizationId, status: { not: 'RESOLVED' } }, orderBy: { createdAt: 'desc' }, take: 8 }),
+    prisma.alert.findMany({ where: { facilityId: facility.id, organizationId: facility.organizationId, status: { not: 'RESOLVED' } }, orderBy: { createdAt: 'desc' }, take: 20 }),
   ]);
   const daily = new Map();
   for (const hour of hours) {
@@ -106,7 +106,7 @@ async function buildFacilityDashboard(facility) {
     forecastGranularity: forecast?.granularity ?? null,
     forecasts: (forecast?.points ?? []).map((point) => ({ targetAt: point.targetAt, predictedKwh: point.predictedKwh, lowerBoundKwh: point.lowerBoundKwh, upperBoundKwh: point.upperBoundKwh })),
     assets: assets.map((asset) => ({ id: asset.id, name: asset.name, type: asset.assetType, capacity: `${asset.capacityKw} kW`, status: asset.status, outputKw: readingByAsset.get(asset.id) ?? null })),
-    alerts: alerts.map((alert) => ({ id: alert.id, severity: alert.severity.toLowerCase(), title: alert.title, timestamp: alert.createdAt })),
+    alerts: alerts.map((alert) => ({ id: alert.id, severity: alert.severity.toLowerCase(), title: alert.title, message: alert.message, status: alert.status, invoiceId: alert.metadata?.invoiceId ?? null, timestamp: alert.createdAt })),
     efficiencyIndicators: { score: null, grade: null, euiKwhPerSqm: null, powerFactor: null, renewableSharePct: metrics.renewablePct },
   };
 }

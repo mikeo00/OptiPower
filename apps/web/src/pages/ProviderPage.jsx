@@ -11,8 +11,8 @@ import {
   TextInput,
 } from '../components/ui/index.jsx';
 import { apiRequest } from '../lib/api.js';
-import { round1 } from '../lib/format.js';
-import { usePolling } from '../lib/live.js';
+import { INVOICE_TONE, money, round1 } from '../lib/format.js';
+import { usePolling, useSocketEvents } from '../lib/live.js';
 import { useLocale } from '../lib/LocaleContext.jsx';
 
 const PROVIDER_SOURCE_OPTIONS = [
@@ -23,17 +23,16 @@ const PROVIDER_SOURCE_OPTIONS = [
   { value: 'BATTERY_STORAGE', label: 'Battery storage' },
 ];
 
-function spreadMapPositions(items) {
-  if (!items.length) return [];
-  const cols = Math.max(2, Math.ceil(Math.sqrt(items.length)));
-  const rows = Math.ceil(items.length / cols);
-  return items.map((item, idx) => {
-    const col = idx % cols;
-    const row = Math.floor(idx / cols);
-    const leftPct = Math.round(16 + ((col + 0.5) / cols) * 68);
-    const topPct = Math.round(18 + ((row + 0.5) / rows) * 64);
-    return { ...item, leftPct, topPct };
-  });
+// Cities the provider serves come first, also when no facility is connected there yet.
+function groupByCity(facilities, serviceCities) {
+  const groups = new Map(serviceCities.map((city) => [city.toLocaleLowerCase(), { city, facilities: [] }]));
+  for (const facility of facilities) {
+    const city = facility.cityName?.split(',')[0].trim() || 'City not set';
+    const key = city.toLocaleLowerCase();
+    if (!groups.has(key)) groups.set(key, { city, facilities: [] });
+    groups.get(key).facilities.push(facility);
+  }
+  return [...groups.values()];
 }
 
 export function ProviderPage({ role, onNotify }) {
@@ -68,10 +67,13 @@ export function ProviderPage({ role, onNotify }) {
     capacityVoltageV: '400',
   });
 
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  // A check covers a month that has ended.
+  const today = new Date();
+  const lastMonth = new Date(Date.UTC(today.getFullYear(), today.getMonth() - 1, 1)).toISOString().slice(0, 7);
+  const [editingInvoice, setEditingInvoice] = useState(null);
   const [invoiceForm, setInvoiceForm] = useState({
     facilityId: '',
-    billingMonth: currentMonth,
+    billingMonth: lastMonth,
     kwhUsed: '',
     amountUsd: '',
     note: '',
@@ -177,6 +179,7 @@ export function ProviderPage({ role, onNotify }) {
     loadProvider('all');
   }, [loadProvider]);
   usePolling(() => loadProvider('none'), 60_000);
+  useSocketEvents({ 'alert:created': () => loadProvider('none') });
 
   async function createPlan(event) {
     event.preventDefault();
@@ -233,9 +236,11 @@ export function ProviderPage({ role, onNotify }) {
 
   function openInvoiceModal(facility = null) {
     const target = facility ?? data?.connectedFacilities?.[0];
+    setError('');
+    setEditingInvoice(null);
     setInvoiceForm({
       facilityId: target?.id ?? '',
-      billingMonth: currentMonth,
+      billingMonth: lastMonth,
       kwhUsed: target?.estimatedMonthlyKwh ? String(target.estimatedMonthlyKwh) : '',
       amountUsd: target?.estimatedMonthlyBillUsd ? String(target.estimatedMonthlyBillUsd) : '',
       note: '',
@@ -243,23 +248,39 @@ export function ProviderPage({ role, onNotify }) {
     setInvoiceOpen(true);
   }
 
+  function openInvoiceEdit(invoice) {
+    setError('');
+    setEditingInvoice(invoice);
+    setInvoiceForm({ facilityId: invoice.facilityId, billingMonth: invoice.billingMonth, kwhUsed: String(invoice.kwhUsed), amountUsd: String(invoice.amountUsd), note: invoice.note ?? '' });
+    setInvoiceOpen(true);
+  }
+
+  async function changeInvoice(invoice, action, message) {
+    try {
+      await apiRequest(`/providers/invoices/${invoice.id}/${action}`, { method: 'POST' });
+      onNotify?.(message);
+      await loadProvider();
+    } catch (cause) {
+      setError(cause.message || 'Unable to update the monthly check.');
+    }
+  }
+
   async function issueInvoice(event) {
     event.preventDefault();
     setSaving(true);
     setError('');
     try {
-      await apiRequest('/providers/invoices', {
-        method: 'POST',
+      await apiRequest(editingInvoice ? `/providers/invoices/${editingInvoice.id}` : '/providers/invoices', {
+        method: editingInvoice ? 'PATCH' : 'POST',
         body: {
-          facilityId: invoiceForm.facilityId,
-          billingMonth: invoiceForm.billingMonth,
+          ...(editingInvoice ? {} : { facilityId: invoiceForm.facilityId, billingMonth: invoiceForm.billingMonth }),
           ...(invoiceForm.kwhUsed ? { kwhUsed: Number(invoiceForm.kwhUsed) } : {}),
           ...(invoiceForm.amountUsd ? { amountUsd: Number(invoiceForm.amountUsd) } : {}),
           note: invoiceForm.note,
         },
       });
       setInvoiceOpen(false);
-      onNotify?.('Monthly check issued to customer organization.');
+      onNotify?.(editingInvoice ? 'Monthly check corrected and sent again.' : 'Monthly check issued to customer organization.');
       await loadProvider();
     } catch (cause) {
       setError(cause.message || 'Unable to issue monthly check.');
@@ -304,10 +325,10 @@ export function ProviderPage({ role, onNotify }) {
   }
 
   const connected = data?.connectedFacilities ?? [];
-  const mapPins = spreadMapPositions(connected);
+  const cities = groupByCity(connected, data?.provider?.serviceCities ?? []);
   const invoices = data?.invoices ?? [];
-  const invoiceForMonth = (facilityId, month = currentMonth) =>
-    invoices.find((inv) => inv.facilityId === facilityId && inv.billingMonth === month);
+  const invoiceForMonth = (facilityId, month = lastMonth) =>
+    invoices.find((inv) => inv.status !== 'VOID' && inv.facilityId === facilityId && inv.billingMonth === month);
 
   return (
     <div className="module-page" style={{ display: 'grid', gap: 16 }}>
@@ -315,9 +336,9 @@ export function ProviderPage({ role, onNotify }) {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div>
             <Badge tone="green" dot>ELECTRICITY PROVIDER COMPANY</Badge>
-            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Grid Supply, Map & Monthly Billing</h1>
+            <h1 style={{ margin: '6px 0 4px', fontSize: 22 }}>Grid Supply & Monthly Billing</h1>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
-              Approve customer grid connections, view connected organizations on the grid map, send grid notifications, and issue monthly checks.
+              Approve customer grid connections, see connected facilities in each city, send grid notifications, and issue monthly checks.
             </p>
           </div>
           {canManage && data && (
@@ -478,32 +499,25 @@ export function ProviderPage({ role, onNotify }) {
           </Card>
 
           <Card style={{ padding: 18 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <h3 style={{ margin: 0 }}>Connected Grid Map (Visual Overview)</h3>
-              <Badge tone="muted">{connected.length} connected site(s)</Badge>
-            </div>
-            <div className="facility-map-canvas" style={{ minHeight: 320, borderRadius: 12, border: '1px solid #e4ebe2' }}>
-              <div className="facility-map-grid" />
-              {mapPins.length === 0 ? (
-                <div className="empty-state">
-                  <h3>No connected facilities on the grid map</h3>
-                  <p>Accept a consumer organization’s connection request to display their facility on the grid map.</p>
-                </div>
-              ) : (
-                mapPins.map((fac) => (
-                  <div
-                    key={fac.id}
-                    className="facility-map-pin"
-                    style={{ left: `${fac.leftPct}%`, top: `${fac.topPct}%`, cursor: 'default' }}
-                  >
-                    <span className="facility-pin-dot" />
-                    <span className="facility-pin-label">
-                      {fac.name} · {fac.currentLoadKw == null ? 'No recent reading' : `${fac.currentLoadKw} kW`} <small style={{ color: 'var(--muted)', fontWeight: 500 }}>({fac.organizationName})</small>
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
+            <h3 style={{ margin: '0 0 12px' }}>Facilities by city</h3>
+            {cities.length === 0 ? <p className="widget-kpi-sub">Add the cities you serve to see their facilities here.</p> : <div className="city-list">
+              {cities.map(({ city, facilities }) => (
+                <details key={city} className="city-group">
+                  <summary><strong>{city}</strong><Badge tone={facilities.length ? 'green' : 'neutral'}>{facilities.length}</Badge></summary>
+                  {facilities.length === 0 ? <p className="widget-kpi-sub">No connected facilities in this city yet.</p> : <ul>
+                    {facilities.map((facility) => (
+                      <li key={facility.id}>
+                        <span><strong>{facility.name}</strong><small>{facility.organizationName}</small></span>
+                        <Badge>{facility.facilityType}</Badge>
+                        <span>{facility.tariffPlanName}</span>
+                        <strong>{facility.currentLoadKw == null ? 'No recent reading' : `${facility.currentLoadKw} kW`}</strong>
+                        <a className="text-link" href={`/monitoring?facilityId=${encodeURIComponent(facility.id)}`}>Monitoring</a>
+                      </li>
+                    ))}
+                  </ul>}
+                </details>
+              ))}
+            </div>}
           </Card>
 
           <Card style={{ padding: 18 }}>
@@ -514,14 +528,14 @@ export function ProviderPage({ role, onNotify }) {
                 { key: 'fac', label: 'Facility', render: (c) => <span><strong>{c.name}</strong><br /><small style={{ color: 'var(--muted)' }}>{c.facilityType} · {c.cityName || c.address || 'City not set'} · estimated need {c.estimatedDemandAmps == null ? '—' : `${c.estimatedDemandAmps} A`}</small></span> },
                 { key: 'plan', label: 'Tariff Plan', render: (c) => <Badge tone="muted">{c.tariffPlanName}</Badge> },
                 { key: 'load', label: 'Latest recorded load', render: (c) => <strong>{c.currentLoadKw == null ? 'No recent reading' : `${c.currentLoadKw} kW`}</strong> },
-                { key: 'bill', label: 'Last 30 Days', render: (c) => c.estimatedMonthlyKwh == null ? 'No recent meter data' : `${c.estimatedMonthlyKwh.toLocaleString()} kWh ($${c.estimatedMonthlyBillUsd})` },
+                { key: 'bill', label: 'Last 30 Days', render: (c) => c.estimatedMonthlyKwh == null ? 'No recent meter data' : `${c.estimatedMonthlyKwh.toLocaleString()} kWh (${money(c.estimatedMonthlyBillUsd)})` },
                 {
                   key: 'actions',
                   label: '',
                   render: (c) => canManage ? (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {invoiceForMonth(c.id) ? (
-                        <Badge tone={invoiceForMonth(c.id).status === 'PAID' ? 'success' : 'warning'}>{invoiceForMonth(c.id).status} ({currentMonth})</Badge>
+                        <Badge tone={INVOICE_TONE[invoiceForMonth(c.id).status]}>{invoiceForMonth(c.id).status} ({lastMonth})</Badge>
                       ) : (
                         <Button size="sm" variant="primary" onClick={() => openInvoiceModal(c)}>Issue check</Button>
                       )}
@@ -546,18 +560,39 @@ export function ProviderPage({ role, onNotify }) {
           </Card>
 
           <Card style={{ padding: 18 }}>
-            <h3 style={{ margin: '0 0 12px' }}>Monthly Checks Issued to Organizations</h3>
+            <h3 style={{ margin: '0 0 6px' }}>Monthly Checks Issued to Organizations</h3>
+            <p style={{ margin: '0 0 12px', color: 'var(--muted)', fontSize: 12 }}>On the first day of each month, every connected facility automatically gets a check for the month that ended. An owner or manager can correct, resend, or void it here.</p>
             <DataTable
               columns={[
                 { key: 'org', label: 'Organization', render: (inv) => inv.consumerOrganization?.name ?? '—' },
                 { key: 'fac', label: 'Facility', render: (inv) => inv.facility?.name ?? '—' },
                 { key: 'month', label: 'Month', render: (inv) => inv.billingMonth },
                 { key: 'kwh', label: 'Usage', render: (inv) => `${Number(inv.kwhUsed).toLocaleString()} kWh` },
-                { key: 'amt', label: 'Amount', render: (inv) => <strong>${inv.amountUsd}</strong> },
+                { key: 'amt', label: 'Amount', render: (inv) => <strong>{money(inv.amountUsd)}</strong> },
                 {
                   key: 'status',
                   label: 'Status',
-                  render: (inv) => <Badge tone={inv.status === 'PAID' ? 'success' : 'warning'}>{inv.status}</Badge>,
+                  render: (inv) => <Badge tone={INVOICE_TONE[inv.status]}>{inv.status}</Badge>,
+                },
+                {
+                  key: 'actions',
+                  label: '',
+                  render: (inv) => canManage && inv.status !== 'VOID' ? (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {inv.status === 'PENDING' && <>
+                        <Button size="sm" variant="secondary" onClick={() => openInvoiceEdit(inv)}>Edit</Button>
+                        <Button size="sm" variant="secondary" onClick={() => changeInvoice(inv, 'resend', 'Reminder sent to the customer.')}>Resend</Button>
+                      </>}
+                      <Button size="sm" variant="plain" onClick={() => setConfirm({
+                        title: 'Void this monthly check?',
+                        description: inv.status === 'PAID'
+                          ? 'It is already paid. Cancelling removes it from your totals but does not return any money. You can then issue a new check for this month.'
+                          : 'The customer will be told that there is nothing to pay. You can then issue a new check for this month.',
+                        label: 'Void check',
+                        run: () => changeInvoice(inv, 'void', 'Monthly check cancelled.'),
+                      })}>Void</Button>
+                    </div>
+                  ) : null,
                 },
               ]}
               rows={invoices}
@@ -616,10 +651,11 @@ export function ProviderPage({ role, onNotify }) {
         </form>
       </Modal>
 
-      <Modal error={error} open={invoiceOpen} title="Issue Monthly Electricity Check" onClose={() => setInvoiceOpen(false)}>
+      <Modal error={error} open={invoiceOpen} title={editingInvoice ? 'Edit Monthly Electricity Check' : 'Issue Monthly Electricity Check'} onClose={() => setInvoiceOpen(false)}>
         <form onSubmit={issueInvoice} style={{ display: 'grid', gap: 12 }}>
           <Select
             label="Connected facility"
+            disabled={Boolean(editingInvoice)}
             value={invoiceForm.facilityId}
             onChange={(e) => {
               const fac = connected.find((c) => c.id === e.target.value);
@@ -635,23 +671,24 @@ export function ProviderPage({ role, onNotify }) {
           <TextInput
             label="Billing month (YYYY-MM)"
             required
+            disabled={Boolean(editingInvoice)}
             value={invoiceForm.billingMonth}
             onChange={(e) => setInvoiceForm({ ...invoiceForm, billingMonth: e.target.value })}
           />
-          {invoiceForMonth(invoiceForm.facilityId, invoiceForm.billingMonth) && (
+          {!editingInvoice && invoiceForMonth(invoiceForm.facilityId, invoiceForm.billingMonth) && (
             <p className="form-error" role="alert">
               A monthly check for this facility and month ({invoiceForm.billingMonth}) has already been issued.
             </p>
           )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <TextInput label="kWh used" type="number" step="0.1" min="0.1" required value={invoiceForm.kwhUsed} onChange={(e) => setInvoiceForm({ ...invoiceForm, kwhUsed: e.target.value })} />
-            <TextInput label="Amount due ($)" type="number" step="0.01" value={invoiceForm.amountUsd} onChange={(e) => setInvoiceForm({ ...invoiceForm, amountUsd: e.target.value })} />
+            <TextInput label="Amount due ($)" type="number" step="0.01" min="0.01" required={Boolean(editingInvoice)} value={invoiceForm.amountUsd} onChange={(e) => setInvoiceForm({ ...invoiceForm, amountUsd: e.target.value })} />
           </div>
           <TextInput label="Note (optional)" value={invoiceForm.note} onChange={(e) => setInvoiceForm({ ...invoiceForm, note: e.target.value })} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button variant="secondary" onClick={() => setInvoiceOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={saving || Boolean(invoiceForMonth(invoiceForm.facilityId, invoiceForm.billingMonth))}>
-              {saving ? 'Issuing…' : 'Issue check'}
+            <Button type="submit" variant="primary" disabled={saving || (!editingInvoice && Boolean(invoiceForMonth(invoiceForm.facilityId, invoiceForm.billingMonth)))}>
+              {editingInvoice ? (saving ? 'Saving…' : 'Save and send again') : saving ? 'Issuing…' : 'Issue check'}
             </Button>
           </div>
         </form>
